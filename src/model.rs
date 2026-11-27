@@ -344,6 +344,10 @@ pub struct PartBlock {
     /// Individual visibility and lock state.
     pub visible: bool,
     pub locked: bool,
+    /// Explicit marker that this part is a door / drawer front / facade
+    /// (hidden by the non-destructive "Hide doors" toggle regardless of wall angle in L-kitchens).
+    #[serde(default)]
+    pub is_facade: bool,
     /// Drill holes list.
     #[serde(default)]
     pub drill_holes: Vec<DrillHole>,
@@ -803,6 +807,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -825,6 +830,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -847,6 +853,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -869,6 +876,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -891,6 +899,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -908,6 +917,7 @@ impl Project {
                 edges: PartEdges::default(),
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -930,6 +940,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: true,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -952,6 +963,7 @@ impl Project {
                 },
                 visible: true,
                 locked: false,
+                is_facade: true,
                 drill_holes: Vec::new(),
             },
         ];
@@ -965,6 +977,39 @@ impl Project {
             cutting_settings: CuttingSettings::default(),
             embed_textures: false,
             next_id: 2000,
+        }
+    }
+
+    /// Populates `is_facade = true` for explicitly named doors/facades when opening legacy `.qfurn`
+    /// files created before the `is_facade` field was introduced.
+    pub fn migrate_legacy_facades_if_needed(&mut self, raw_json: &str) {
+        if raw_json.contains("\"is_facade\"") {
+            return;
+        }
+        const EXCLUDE_KW: [&str; 10] = [
+            "задн", "стенк", "back", "хдф", "двп", "hdf", "цокол", "plinth", "socle", "полк",
+        ];
+        const FACADE_KW: [&str; 8] = [
+            "фасад", "двер", "створк", "door", "facade", "front", "tür", "porte",
+        ];
+        let thin_mats: Vec<MaterialId> = self
+            .materials
+            .iter()
+            .filter(|m| m.thickness_mm < 8.0)
+            .map(|m| m.id)
+            .collect();
+
+        for p in &mut self.parts {
+            if p.orientation == PartOrientation::HorizontalXY || thin_mats.contains(&p.material_id) {
+                continue;
+            }
+            let nl = p.name.to_lowercase();
+            if EXCLUDE_KW.iter().any(|k| nl.contains(k)) {
+                continue;
+            }
+            if FACADE_KW.iter().any(|k| nl.contains(k)) {
+                p.is_facade = true;
+            }
         }
     }
 
@@ -1189,6 +1234,7 @@ mod tests {
             drill_holes: Vec::new(),
             visible: true,
             locked: false,
+            is_facade: false,
         };
         proj.parts.push(p1);
 
@@ -1215,6 +1261,7 @@ mod tests {
             drill_holes: Vec::new(),
             visible: true,
             locked: false,
+            is_facade: false,
         };
         proj.parts.push(p2);
 

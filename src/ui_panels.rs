@@ -217,6 +217,7 @@ pub fn add_quick_part(
         edges: PartEdges::default(),
         visible: true,
         locked: false,
+        is_facade: false,
         drill_holes: Vec::new(),
     });
     id
@@ -922,7 +923,32 @@ pub fn ui_top_transform_toolbar(
         )
         .on_hover_text(lang.t("Display distances from selected part to neighboring parts"));
 
+        ui.checkbox(
+            &mut viewport_ctrl.show_section_dims,
+            lang.t("view.opening_dims"),
+        )
+        .on_hover_text(lang.t("view.opening_dims_tip"));
+
         ui.separator();
+
+        let facade_count = project.parts.iter().filter(|p| p.is_facade).count();
+        let doors_label = if viewport_ctrl.hide_facades {
+            lang.t("view.show_doors")
+        } else {
+            lang.t("view.hide_doors")
+        };
+        let doors_tip = if facade_count == 0 {
+            lang.t("view.hide_doors_empty_tip")
+        } else {
+            lang.t("view.hide_doors_tip")
+        };
+        if ui
+            .selectable_label(viewport_ctrl.hide_facades, doors_label)
+            .on_hover_text(doors_tip)
+            .clicked()
+        {
+            viewport_ctrl.hide_facades = !viewport_ctrl.hide_facades;
+        }
 
         if ui
             .button(lang.t("⊞ Equal Views"))
@@ -940,6 +966,114 @@ pub fn ui_top_transform_toolbar(
             .clicked()
         {
             viewport_ctrl.fit_all_to_window(project);
+        }
+
+        // Automatic self-explanatory warning pill — ONLY appears when real issues exist!
+        let n_coll = viewport_ctrl.engineering_report.collisions.len();
+        let n_sag = viewport_ctrl.engineering_report.shelf_warnings.len();
+        if n_coll > 0 || n_sag > 0 {
+            ui.separator();
+            let is_dark = ui.visuals().dark_mode;
+            let (warn_label, warn_col) = if n_coll > 0 && n_sag > 0 {
+                (
+                    format!(
+                        "⚠ {}: {} ▾",
+                        lang.t("analysis.design_warnings"),
+                        n_coll + n_sag
+                    ),
+                    if is_dark {
+                        Color32::from_rgb(255, 105, 105)
+                    } else {
+                        Color32::from_rgb(200, 35, 35)
+                    },
+                )
+            } else if n_coll > 0 {
+                (
+                    format!("⚠ {}: {} ▾", lang.t("analysis.parts_overlap"), n_coll),
+                    if is_dark {
+                        Color32::from_rgb(255, 105, 105)
+                    } else {
+                        Color32::from_rgb(200, 35, 35)
+                    },
+                )
+            } else {
+                (
+                    format!("⚠ {}: {} ▾", lang.t("analysis.wide_shelf_span"), n_sag),
+                    if is_dark {
+                        Color32::from_rgb(255, 195, 70)
+                    } else {
+                        Color32::from_rgb(185, 110, 0)
+                    },
+                )
+            };
+
+            let warn_btn = ui.button(RichText::new(warn_label).strong().color(warn_col));
+            let pop_id = ui.make_persistent_id("design_warnings_popup");
+            egui::Popup::from_toggle_button_response(&warn_btn)
+                .id(pop_id)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(340.0);
+                    ui.set_max_width(440.0);
+                    ui.checkbox(
+                        &mut viewport_ctrl.show_engineering_checks,
+                        lang.t("analysis.highlight_issues"),
+                    );
+                    ui.separator();
+
+                    let collisions = viewport_ctrl.engineering_report.collisions.clone();
+                    let shelf_warnings = viewport_ctrl.engineering_report.shelf_warnings.clone();
+                    let err_c = if is_dark {
+                        Color32::from_rgb(255, 115, 115)
+                    } else {
+                        Color32::from_rgb(195, 35, 35)
+                    };
+                    let sag_c = if is_dark {
+                        Color32::from_rgb(255, 200, 80)
+                    } else {
+                        Color32::from_rgb(175, 105, 0)
+                    };
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("warnings_popup_scroll")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for c in &collisions {
+                                let pen_str = format!("{:.1}", c.penetration_mm);
+                                let desc = lang.tf(
+                                    "fmt.analysis_overlap_item",
+                                    &[&c.name_a, &c.name_b, &pen_str, &mm_suffix],
+                                );
+                                if ui
+                                    .button(RichText::new(desc).color(err_c))
+                                    .on_hover_text(lang.t("analysis.select_both_tip"))
+                                    .clicked()
+                                {
+                                    *selected_part = Some(c.part_a);
+                                    viewport_ctrl.selected_parts = vec![c.part_a, c.part_b];
+                                    ui.close();
+                                }
+                            }
+                            for w in &shelf_warnings {
+                                let span_s = format!("{:.0}", w.max_span_mm);
+                                let rec_s = format!("{:.0}", w.recommended_max_mm);
+                                let thick_s = format!("{:.0}", w.thickness_mm);
+                                let desc = lang.tf(
+                                    "fmt.analysis_sag_item",
+                                    &[&w.part_name, &span_s, &mm_suffix, &rec_s, &thick_s],
+                                );
+                                if ui
+                                    .button(RichText::new(desc).color(sag_c))
+                                    .on_hover_text(lang.t("analysis.select_shelf_tip"))
+                                    .clicked()
+                                {
+                                    *selected_part = Some(w.part_id);
+                                    viewport_ctrl.selected_parts = vec![w.part_id];
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
         }
     });
 
@@ -1594,6 +1728,33 @@ pub fn ui_right_inspector(
 
             ui.separator();
 
+            // Detect selection changes (e.g. clicking a part in any 2D/3D viewport)
+            // so we automatically expand its parent group and scroll to it in the tree.
+            let last_sel_mem_id = ui.make_persistent_id("inspector_last_selected_part_id");
+            let prev_selected: Option<PartId> = ui
+                .ctx()
+                .data(|d| d.get_temp::<Option<PartId>>(last_sel_mem_id))
+                .flatten();
+            let selection_changed = *selected_part != prev_selected;
+            if selection_changed {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(last_sel_mem_id, *selected_part));
+                if let Some(sel_id) = *selected_part {
+                    if let Some(sel_p) = project.parts.iter().find(|p| p.id == sel_id) {
+                        if let Some(gid) = sel_p.group_id {
+                            if let Some(grp) = project.groups.iter_mut().find(|g| g.id == gid) {
+                                grp.expanded = true;
+                            }
+                        }
+                    }
+                    // Clear group highlight when a specific part was clicked in a viewport
+                    if selected_parts.len() <= 1 {
+                        *selected_group = None;
+                    }
+                }
+            }
+            let scroll_to_part = if selection_changed { *selected_part } else { None };
+
             // Vertically resizable tree of groups and parts
             let clamped_h = hierarchy_tree_height.clamp(100.0, 800.0);
             egui::ScrollArea::vertical()
@@ -1682,6 +1843,7 @@ pub fn ui_right_inspector(
                                             selected_part,
                                             selected_parts,
                                             selected_group,
+                                            scroll_to_part,
                                             lang,
                                         );
                                     }
@@ -1711,6 +1873,7 @@ pub fn ui_right_inspector(
                                 selected_part,
                                 selected_parts,
                                 selected_group,
+                                scroll_to_part,
                                 lang,
                             );
                         }
@@ -1760,6 +1923,35 @@ pub fn ui_right_inspector(
         .id_salt("part_props_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Batch facade toggle when multiple parts are selected
+            if selected_parts.len() > 1 {
+                let all_facade = selected_parts.iter().all(|id| {
+                    project
+                        .parts
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .map(|p| p.is_facade)
+                        .unwrap_or(false)
+                });
+                let mut batch_val = all_facade;
+                if ui
+                    .checkbox(
+                        &mut batch_val,
+                        RichText::new(lang.t("inspector.facade_flag_batch")).strong(),
+                    )
+                    .on_hover_text(lang.t("inspector.facade_flag_batch_tip"))
+                    .changed()
+                {
+                    on_before_mutate(project);
+                    for p in &mut project.parts {
+                        if selected_parts.contains(&p.id) {
+                            p.is_facade = batch_val;
+                        }
+                    }
+                }
+                ui.separator();
+            }
+
             if let Some(sel_id) = *selected_part {
                 if let Some(idx) = project.parts.iter().position(|p| p.id == sel_id) {
                     // 2. Collapsible Part Properties Section
@@ -1767,6 +1959,17 @@ pub fn ui_right_inspector(
                         .id_salt("inspector_props_collapse")
                         .default_open(true)
                         .show(ui, |ui| {
+                            let mut facade_flag = project.parts[idx].is_facade;
+                            if ui
+                                .checkbox(&mut facade_flag, lang.t("inspector.facade_flag"))
+                                .on_hover_text(lang.t("inspector.facade_flag_tip"))
+                                .changed()
+                            {
+                                on_before_mutate(project);
+                                project.parts[idx].is_facade = facade_flag;
+                            }
+                            ui.add_space(2.0);
+
                             egui::Grid::new("part_inspector_grid")
                                 .num_columns(2)
                                 .spacing([8.0, 6.0])
@@ -2001,6 +2204,7 @@ pub fn ui_right_inspector(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_part_tree_row(
     ui: &mut egui::Ui,
     project: &mut Project,
@@ -2008,6 +2212,7 @@ fn render_part_tree_row(
     selected_part: &mut Option<PartId>,
     selected_parts: &mut Vec<PartId>,
     selected_group: &mut Option<GroupId>,
+    scroll_to_part: Option<PartId>,
     lang: AppLanguage,
 ) {
     let pid = project.parts[p_idx].id;
@@ -2035,15 +2240,26 @@ fn render_part_tree_row(
             Color32::from_rgb(mat_rgb[0], mat_rgb[1], mat_rgb[2]),
         );
 
+        let facade_prefix = if project.parts[p_idx].is_facade {
+            "🚪 "
+        } else {
+            ""
+        };
         let label_text = format!(
-            "{} ({:.0}×{:.0})",
-            project.parts[p_idx].name, project.parts[p_idx].length_mm, project.parts[p_idx].width_mm
+            "{}{} ({:.0}×{:.0})",
+            facade_prefix,
+            project.parts[p_idx].name,
+            project.parts[p_idx].length_mm,
+            project.parts[p_idx].width_mm
         );
         let resp = ui
             .selectable_label(is_sel, label_text)
             .on_hover_text(crate::i18n::adapt_shortcuts(
                 lang.t("Click to select part; Shift/Ctrl + click to toggle in multi-selection"),
             ));
+        if scroll_to_part == Some(pid) && !ui.clip_rect().contains_rect(resp.rect) {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
         if resp.clicked() {
             *selected_group = None;
             let multi_mod =

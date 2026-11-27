@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(test), target_os = "windows"), windows_subsystem = "windows")]
 
+mod analysis;
 mod batch_screenshot;
 mod cutter;
 mod export;
@@ -524,7 +525,8 @@ impl QuadFurnApp {
     pub fn open_project_from_path(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         match std::fs::read_to_string(path) {
             Ok(txt) => match serde_json::from_str::<Project>(&txt) {
-                Ok(proj) => {
+                Ok(mut proj) => {
+                    proj.migrate_legacy_facades_if_needed(&txt);
                     let mut new_doc = FurnitureDocument::new(proj);
                     new_doc.viewport_ctrl.cam_3d.z_order = self.z_order;
                     new_doc.mark_saved(Some(path.to_path_buf()));
@@ -1302,6 +1304,9 @@ impl eframe::App for QuadFurnApp {
             if let Ok(mut uploads) = crate::web::PENDING_PROJECT_UPLOADS.lock() {
                 for (name, bytes) in uploads.drain(..) {
                     if let Ok(mut proj) = serde_json::from_slice::<Project>(&bytes) {
+                        if let Ok(raw_str) = std::str::from_utf8(&bytes) {
+                            proj.migrate_legacy_facades_if_needed(raw_str);
+                        }
                         if proj.name.is_empty() {
                             proj.name = name
                                 .trim_end_matches(".qfurn")
@@ -1390,6 +1395,9 @@ impl eframe::App for QuadFurnApp {
 
                 if let Some(ref bytes) = project_bytes {
                     if let Ok(mut proj) = serde_json::from_slice::<Project>(bytes) {
+                        if let Ok(raw_str) = std::str::from_utf8(bytes) {
+                            proj.migrate_legacy_facades_if_needed(raw_str);
+                        }
                         if proj.name.is_empty() {
                             proj.name = file_name
                                 .trim_end_matches(".qfurn")
@@ -1949,6 +1957,18 @@ impl eframe::App for QuadFurnApp {
                         ui.checkbox(
                             &mut doc.viewport_ctrl.show_distance_callouts,
                             lang.t("Gaps (mm)"),
+                        );
+                        ui.checkbox(
+                            &mut doc.viewport_ctrl.show_section_dims,
+                            lang.t("menu.view.opening_dims"),
+                        );
+                        ui.checkbox(
+                            &mut doc.viewport_ctrl.hide_facades,
+                            lang.t("menu.view.hide_doors"),
+                        );
+                        ui.checkbox(
+                            &mut doc.viewport_ctrl.show_engineering_checks,
+                            lang.t("menu.view.highlight_issues"),
                         );
                         ui.checkbox(
                             &mut doc.viewport_ctrl.cam_3d.z_order,
@@ -2966,6 +2986,7 @@ impl eframe::App for QuadFurnApp {
 
             match self.active_tab {
                 AppTab::Designer4View => {
+                    doc.viewport_ctrl.refresh_engineering_report(&doc.project);
                     // ROW 4: Top transform toolbar for precise dimensions, coordinates, and snapping
                     egui::Panel::top("top_transform_bar")
                         .frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8, 3)))
@@ -3012,6 +3033,7 @@ impl eframe::App for QuadFurnApp {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(Color32::from_rgb(14, 17, 21)))
                         .show(ui, |ui| {
+                            let prev_sel_before_vp = doc.selected_part;
                             let undo_ref = &mut doc.undo_stack;
                             doc.viewport_ctrl.ui_quad_viewports(
                                 ui,
@@ -3021,6 +3043,9 @@ impl eframe::App for QuadFurnApp {
                                 &doc.loaded_textures,
                                 |proj| Self::push_undo(undo_ref, proj),
                             );
+                            if doc.selected_part != prev_sel_before_vp {
+                                ctx.request_repaint();
+                            }
                         });
                 }
                 AppTab::Specification => {

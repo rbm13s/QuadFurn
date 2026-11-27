@@ -864,6 +864,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(12), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -881,6 +882,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(12), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -898,6 +900,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(12), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -915,6 +918,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(12), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -932,6 +936,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(11), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -949,6 +954,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(11), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -966,6 +972,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(11), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -983,6 +990,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(12), w1: Some(12), w2: Some(12) },
                 visible: true,
                 locked: false,
+                is_facade: false,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -1000,6 +1008,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(10), w1: Some(10), w2: Some(10) },
                 visible: true,
                 locked: false,
+                is_facade: true,
                 drill_holes: Vec::new(),
             },
             PartBlock {
@@ -1017,6 +1026,7 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
                 edges: PartEdges { l1: Some(10), l2: Some(10), w1: Some(10), w2: Some(10) },
                 visible: true,
                 locked: false,
+                is_facade: true,
                 drill_holes: Vec::new(),
             },
         ],

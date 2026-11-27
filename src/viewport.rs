@@ -1,3 +1,7 @@
+use crate::analysis::{
+    analyze_project, compute_section_dimensions_2d, is_facade_part, EngineeringReport,
+    SectionDimLine, SectionPlane, SectionPlaneAxis,
+};
 use crate::model::{EdgeId, MaterialId, PartBlock, PartEdges, PartId, PartOrientation, Project};
 use crate::snapping::{
     collect_snap_candidates_2d, collect_snap_candidates_2d_excluding,
@@ -345,6 +349,12 @@ pub struct QuadViewportController {
     pub edge_snap_enabled: bool,
     pub show_distance_callouts: bool,
     pub grid_step_mm: f32,
+    /// Engineering overlays and non-destructive inspection toggles
+    pub show_section_dims: bool,
+    pub show_engineering_checks: bool,
+    pub hide_facades: bool,
+    pub section_plane: SectionPlane,
+    pub engineering_report: EngineeringReport,
     /// Last active or hovered 2D orthogonal viewport (TopXY, FrontXZ, SideYZ)
     pub last_active_ortho: OrthoAxis,
     /// Current UI language for viewport and 3D titles
@@ -373,6 +383,11 @@ impl Default for QuadViewportController {
             edge_snap_enabled: true,
             show_distance_callouts: true,
             grid_step_mm: 18.0, // Default grid step is 18 mm (for standard 18 mm chipboard)
+            show_section_dims: false,
+            show_engineering_checks: true,
+            hide_facades: false,
+            section_plane: SectionPlane::default(),
+            engineering_report: EngineeringReport::default(),
             last_active_ortho: OrthoAxis::TopXY,
             lang: crate::i18n::AppLanguage::Ru,
         }
@@ -380,6 +395,53 @@ impl Default for QuadViewportController {
 }
 
 impl QuadViewportController {
+    /// Recomputes collision and shelf-span engineering checks for the active project.
+    pub fn refresh_engineering_report(&mut self, project: &Project) {
+        self.engineering_report = analyze_project(project);
+    }
+
+    /// Returns true if a part should be rendered/selectable in viewports
+    /// (respecting both project visibility and the non-destructive "Hide doors" toggle).
+    pub fn is_part_shown(&self, project: &Project, part: &PartBlock) -> bool {
+        project.is_part_visible(part) && !(self.hide_facades && is_facade_part(project, part))
+    }
+
+    /// Initializes the 3D section plane to the midpoint of the project along `axis`.
+    pub fn init_section_plane_axis(&mut self, project: &Project, axis: SectionPlaneAxis) {
+        self.section_plane.axis = axis;
+        let (lo, hi) = self.section_plane_bounds(project);
+        self.section_plane.pos_mm = (lo + hi) * 0.5;
+    }
+
+    /// Computes `[min, max]` slider bounds (mm) for the active 3D section plane axis.
+    pub fn section_plane_bounds(&self, project: &Project) -> (f32, f32) {
+        let mut lo = 0.0_f32;
+        let mut hi = 800.0_f32;
+        let mut has = false;
+        for p in &project.parts {
+            if !project.is_part_visible(p) {
+                continue;
+            }
+            let t = project.get_material_thickness(p.material_id);
+            let (pmin, pmax) = p.world_aabb(t);
+            let (a, b) = match self.section_plane.axis {
+                SectionPlaneAxis::X => (pmin.x, pmax.x),
+                SectionPlaneAxis::Y => (pmin.y, pmax.y),
+                SectionPlaneAxis::Z => (pmin.z, pmax.z),
+                SectionPlaneAxis::None => (0.0, 800.0),
+            };
+            if !has {
+                lo = a;
+                hi = b;
+                has = true;
+            } else {
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+        }
+        (lo - 30.0, (hi + 30.0).max(lo + 100.0))
+    }
+
     /// Synchronizes multi-selection list `selected_parts` with primary `selected_part`
     pub fn sync_selection(&mut self, selected_part: &mut Option<PartId>, project: &Project) {
         self.selected_parts
@@ -948,11 +1010,24 @@ impl QuadViewportController {
 
         // 2. Render all visible parts in 2D projection
         for part in &project.parts {
-            if !project.is_part_visible(part) {
+            if !self.is_part_shown(project, part) {
                 continue;
             }
             let is_sel = self.is_part_selected(*selected_part, part.id);
             self.draw_part_in_ortho(&painter, canvas_rect, vp, project, part, is_sel);
+        }
+
+        // 2b. Render automatic section dimension chains (internal openings & shelf spacing)
+        if self.show_section_dims {
+            let section_dims = compute_section_dimensions_2d(project, vp.axis, self.hide_facades);
+            for dim in &section_dims {
+                self.draw_section_dim_line_2d(&painter, canvas_rect, vp, dim);
+            }
+        }
+
+        // 2c. Render engineering check overlays (collision zones & shelf deflection warnings)
+        if self.show_engineering_checks {
+            self.draw_engineering_overlays_2d(&painter, canvas_rect, vp, project);
         }
 
         // 3. Render resize handles (for single selection) or common bounding box for group selection
@@ -1032,6 +1107,227 @@ impl QuadViewportController {
         );
         ui.painter_at(rect)
             .rect_stroke(rect, 0, Stroke::new(1.0, Color32::from_gray(55)), egui::StrokeKind::Inside);
+    }
+
+    /// Draws a single automatic section dimension line (internal opening or shelf spacing) in 2D.
+    fn draw_section_dim_line_2d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp: &OrthoViewportState,
+        dim: &SectionDimLine,
+    ) {
+        let p0 = vp.world_to_screen(rect, dim.start_uv);
+        let p1 = vp.world_to_screen(rect, dim.end_uv);
+        let seg_len = p0.distance(p1);
+        if seg_len < 20.0 {
+            return;
+        }
+        let col = Color32::from_rgb(75, 215, 225);
+        let stroke = Stroke::new(1.15, col);
+        painter.line_segment([p0, p1], stroke);
+
+        // End tick marks perpendicular to dimension line
+        let tick = 5.0;
+        if dim.is_horizontal {
+            painter.line_segment([Pos2::new(p0.x, p0.y - tick), Pos2::new(p0.x, p0.y + tick)], stroke);
+            painter.line_segment([Pos2::new(p1.x, p1.y - tick), Pos2::new(p1.x, p1.y + tick)], stroke);
+        } else {
+            painter.line_segment([Pos2::new(p0.x - tick, p0.y), Pos2::new(p0.x + tick, p0.y)], stroke);
+            painter.line_segment([Pos2::new(p1.x - tick, p1.y), Pos2::new(p1.x + tick, p1.y)], stroke);
+        }
+
+        let mid = Pos2::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+        let label = format!("{:.0}", dim.distance_mm);
+        let galley = painter.layout_no_wrap(label, FontId::proportional(10.5), col);
+        let pad = EguiVec2::new(4.0, 1.5);
+        let bg = Rect::from_center_size(mid, galley.size() + pad * 2.0);
+        painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(15, 22, 28, 220));
+        painter.rect_stroke(bg, 3, Stroke::new(0.8, Color32::from_rgba_unmultiplied(75, 215, 225, 160)), egui::StrokeKind::Inside);
+        painter.galley(bg.min + pad, galley, col);
+    }
+
+    /// Draws 2D overlays for detected part collisions (red) and unsupported shelf spans (amber).
+    fn draw_engineering_overlays_2d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp: &OrthoViewportState,
+        project: &Project,
+    ) {
+        // 1. Shelf deflection warnings (amber border)
+        let warn_col = Color32::from_rgb(255, 180, 40);
+        for w in &self.engineering_report.shelf_warnings {
+            if let Some(part) = project.parts.iter().find(|p| p.id == w.part_id) {
+                if !self.is_part_shown(project, part) {
+                    continue;
+                }
+                let thick = project.get_material_thickness(part.material_id);
+                let (bmin, bmax) = part.world_aabb(thick);
+                let min_uv = vp.axis.project(bmin);
+                let max_uv = vp.axis.project(bmax);
+                let p_tl = vp.world_to_screen(rect, Vec2::new(min_uv.x, max_uv.y));
+                let p_br = vp.world_to_screen(rect, Vec2::new(max_uv.x, min_uv.y));
+                let r = Rect::from_two_pos(p_tl, p_br).expand(1.5);
+                painter.rect_stroke(r, 1, Stroke::new(2.0, warn_col), egui::StrokeKind::Outside);
+            }
+        }
+
+        // 2. Collision overlap zones (translucent red fill + bright red outline)
+        let coll_fill = Color32::from_rgba_unmultiplied(245, 45, 45, 95);
+        let coll_stroke = Stroke::new(2.0, Color32::from_rgb(255, 70, 70));
+        for c in &self.engineering_report.collisions {
+            let min_uv = vp.axis.project(c.overlap_min);
+            let max_uv = vp.axis.project(c.overlap_max);
+            let p_tl = vp.world_to_screen(rect, Vec2::new(min_uv.x, max_uv.y));
+            let p_br = vp.world_to_screen(rect, Vec2::new(max_uv.x, min_uv.y));
+            let r = Rect::from_two_pos(p_tl, p_br).expand(1.5);
+            painter.rect_filled(r, 1.0, coll_fill);
+            painter.rect_stroke(r, 1, coll_stroke, egui::StrokeKind::Outside);
+        }
+    }
+
+    /// Draws a 3D axis-aligned wireframe box for diagnostic overlays.
+    fn draw_wireframe_aabb_3d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp_mat: &Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        bmin: Vec3,
+        bmax: Vec3,
+        stroke: Stroke,
+    ) {
+        let c = [
+            Vec3::new(bmin.x, bmin.y, bmin.z),
+            Vec3::new(bmax.x, bmin.y, bmin.z),
+            Vec3::new(bmax.x, bmax.y, bmin.z),
+            Vec3::new(bmin.x, bmax.y, bmin.z),
+            Vec3::new(bmin.x, bmin.y, bmax.z),
+            Vec3::new(bmax.x, bmin.y, bmax.z),
+            Vec3::new(bmax.x, bmax.y, bmax.z),
+            Vec3::new(bmin.x, bmax.y, bmax.z),
+        ];
+        const EDGES: [(usize, usize); 12] = [
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        ];
+        for (i, j) in EDGES {
+            if let Some((p1, p2)) =
+                self.project_clipped_segment_3d(vp_mat, rect, eye, fwd, c[i], c[j])
+            {
+                painter.line_segment([p1, p2], stroke);
+            }
+        }
+    }
+
+    /// Draws 3D wireframe highlights for collisions and shelf span warnings.
+    fn draw_engineering_overlays_3d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp_mat: &Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        project: &Project,
+    ) {
+        let warn_stroke = Stroke::new(2.0, Color32::from_rgb(255, 180, 40));
+        for w in &self.engineering_report.shelf_warnings {
+            if let Some(part) = project.parts.iter().find(|p| p.id == w.part_id) {
+                if !self.is_part_shown(project, part) {
+                    continue;
+                }
+                let thick = project.get_material_thickness(part.material_id);
+                if self.section_plane.clips_point(part.world_center(thick)) {
+                    continue;
+                }
+                let (bmin, bmax) = part.world_aabb(thick);
+                self.draw_wireframe_aabb_3d(painter, rect, vp_mat, eye, fwd, bmin, bmax, warn_stroke);
+            }
+        }
+
+        let coll_stroke = Stroke::new(2.5, Color32::from_rgb(255, 65, 65));
+        for c in &self.engineering_report.collisions {
+            self.draw_wireframe_aabb_3d(
+                painter,
+                rect,
+                vp_mat,
+                eye,
+                fwd,
+                c.overlap_min - Vec3::splat(1.0),
+                c.overlap_max + Vec3::splat(1.0),
+                coll_stroke,
+            );
+        }
+    }
+
+    /// Draws a translucent 3D frame indicating the active section cut plane.
+    fn draw_section_plane_3d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp_mat: &Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        project: &Project,
+    ) {
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        for p in &project.parts {
+            if !project.is_part_visible(p) {
+                continue;
+            }
+            let t = project.get_material_thickness(p.material_id);
+            let (pmin, pmax) = p.world_aabb(t);
+            bmin = bmin.min(pmin);
+            bmax = bmax.max(pmax);
+        }
+        if !bmin.x.is_finite() {
+            bmin = Vec3::ZERO;
+            bmax = Vec3::new(800.0, 500.0, 720.0);
+        }
+        let pad = 40.0;
+        bmin -= Vec3::splat(pad);
+        bmax += Vec3::splat(pad);
+        let pos = self.section_plane.pos_mm;
+
+        let corners = match self.section_plane.axis {
+            SectionPlaneAxis::None => return,
+            SectionPlaneAxis::X => [
+                Vec3::new(pos, bmin.y, bmin.z),
+                Vec3::new(pos, bmax.y, bmin.z),
+                Vec3::new(pos, bmax.y, bmax.z),
+                Vec3::new(pos, bmin.y, bmax.z),
+            ],
+            SectionPlaneAxis::Y => [
+                Vec3::new(bmin.x, pos, bmin.z),
+                Vec3::new(bmax.x, pos, bmin.z),
+                Vec3::new(bmax.x, pos, bmax.z),
+                Vec3::new(bmin.x, pos, bmax.z),
+            ],
+            SectionPlaneAxis::Z => [
+                Vec3::new(bmin.x, bmin.y, pos),
+                Vec3::new(bmax.x, bmin.y, pos),
+                Vec3::new(bmax.x, bmax.y, pos),
+                Vec3::new(bmin.x, bmax.y, pos),
+            ],
+        };
+
+        let stroke = Stroke::new(1.8, Color32::from_rgba_unmultiplied(60, 200, 255, 220));
+        for i in 0..4 {
+            if let Some((p1, p2)) = self.project_clipped_segment_3d(
+                vp_mat,
+                rect,
+                eye,
+                fwd,
+                corners[i],
+                corners[(i + 1) % 4],
+            ) {
+                painter.line_segment([p1, p2], stroke);
+            }
+        }
     }
 
     fn draw_ortho_grid(&self, painter: &Painter, rect: Rect, vp: &OrthoViewportState) {
@@ -2366,7 +2662,7 @@ impl QuadViewportController {
         let mut best_area = f32::MAX;
 
         for part in &project.parts {
-            if !project.is_part_visible(part) {
+            if !self.is_part_shown(project, part) {
                 continue;
             }
             let thick = project.get_material_thickness(part.material_id);
@@ -2495,6 +2791,7 @@ impl QuadViewportController {
             edges: PartEdges::default(),
             visible: true,
             locked: false,
+            is_facade: false,
             drill_holes: Vec::new(),
         });
         new_id
@@ -2769,7 +3066,13 @@ impl QuadViewportController {
         let part_aabbs: Vec<(PartId, Vec3, Vec3)> = project
             .parts
             .iter()
-            .filter(|p| project.is_part_visible(p) && p.yaw_deg.abs() < 0.05)
+            .filter(|p| {
+                if !self.is_part_shown(project, p) || p.yaw_deg.abs() >= 0.05 {
+                    return false;
+                }
+                let t = project.get_material_thickness(p.material_id);
+                !self.section_plane.clips_point(p.world_center(t))
+            })
             .map(|p| {
                 let t = project.get_material_thickness(p.material_id);
                 let (bmin, bmax) = p.world_aabb(t);
@@ -2791,11 +3094,14 @@ impl QuadViewportController {
         ];
 
         for part in &project.parts {
-            if !project.is_part_visible(part) {
+            if !self.is_part_shown(project, part) {
                 continue;
             }
             let mat = project.get_material(part.material_id);
             let thick = mat.map(|m| m.thickness_mm).unwrap_or(18.0);
+            if self.section_plane.clips_point(part.world_center(thick)) {
+                continue;
+            }
             let base_rgb = mat.map(|m| m.color_rgb).unwrap_or([210, 210, 210]);
             let is_sel = self.is_part_selected(*selected_part, part.id);
 
@@ -3254,6 +3560,14 @@ impl QuadViewportController {
             }
         }
 
+        // 3b. Engineering check 3D wireframe overlays & 3D section cut plane frame
+        if self.show_engineering_checks {
+            self.draw_engineering_overlays_3d(&painter, rect, &vp_mat, eye, fwd, project);
+        }
+        if self.section_plane.is_active() {
+            self.draw_section_plane_3d(&painter, rect, &vp_mat, eye, fwd, project);
+        }
+
         // 4. Select part with LMB in 3D viewport (with Shift/Ctrl support for multi-selection):
         // - In Z-Noclip fly mode: LMB selects the part right under the central crosshair!
         // - In standard Orbit mode: LMB selects the part under the mouse cursor
@@ -3470,6 +3784,89 @@ impl QuadViewportController {
         z_resp.on_hover_text(self.lang.t(
             "Display mode:\n• Enhanced: photorealistic textures with perspective correction and anti-aliasing.\n• Normal: fast flat solid shading without textures for weak GPUs and maximum FPS.",
         ));
+
+        // Bottom-left 3D Section Cut widget (lives right inside the 3D pane where it acts)
+        let sec_bar_pos = Pos2::new(rect.left() + 8.0, rect.bottom() - 28.0);
+        let max_sec_w = (rect.width() - 110.0).max(90.0);
+        let sec_area_rect = Rect::from_min_size(sec_bar_pos, EguiVec2::new(max_sec_w, 24.0));
+        let mut child_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(sec_area_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        egui::Frame::NONE
+            .fill(Color32::from_rgba_unmultiplied(24, 30, 38, 225))
+            .stroke(Stroke::new(
+                1.0,
+                if self.section_plane.is_active() {
+                    Color32::from_rgb(70, 195, 255)
+                } else {
+                    Color32::from_gray(68)
+                },
+            ))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(&mut child_ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().interact_size.y = 18.0;
+                let is_on = self.section_plane.is_active();
+                if ui
+                    .selectable_label(
+                        is_on,
+                        egui::RichText::new(self.lang.t("viewport.section_cut"))
+                            .size(11.0)
+                            .color(if is_on {
+                                Color32::from_rgb(130, 225, 255)
+                            } else {
+                                Color32::from_gray(215)
+                            }),
+                    )
+                    .on_hover_text(self.lang.t("viewport.section_cut_tip"))
+                    .clicked()
+                {
+                    if is_on {
+                        self.section_plane.axis = SectionPlaneAxis::None;
+                    } else {
+                        self.init_section_plane_axis(project, SectionPlaneAxis::Y);
+                    }
+                }
+
+                if self.section_plane.is_active() {
+                    for (ax, lbl) in [
+                        (SectionPlaneAxis::X, "X"),
+                        (SectionPlaneAxis::Y, "Y"),
+                        (SectionPlaneAxis::Z, "Z"),
+                    ] {
+                        if ui
+                            .selectable_label(
+                                self.section_plane.axis == ax,
+                                egui::RichText::new(lbl).size(11.0).color(Color32::WHITE),
+                            )
+                            .clicked()
+                            && self.section_plane.axis != ax
+                        {
+                            self.init_section_plane_axis(project, ax);
+                        }
+                    }
+
+                    let (lo, hi) = self.section_plane_bounds(project);
+                    ui.spacing_mut().slider_width = (max_sec_w - 220.0).clamp(60.0, 160.0);
+                    ui.add(
+                        egui::Slider::new(&mut self.section_plane.pos_mm, lo..=hi)
+                            .show_value(false),
+                    );
+                    if ui
+                        .selectable_label(
+                            self.section_plane.flip,
+                            egui::RichText::new("⇄").size(11.0).color(Color32::WHITE),
+                        )
+                        .on_hover_text(self.lang.t("viewport.section_flip_tip"))
+                        .clicked()
+                    {
+                        self.section_plane.flip = !self.section_plane.flip;
+                    }
+                }
+            });
     }
 
     /// Renders a textured 3D quadrilateral with perspective-correct 3D tessellation and symmetric center X-split.
@@ -4407,6 +4804,7 @@ mod tests {
             edges: PartEdges::default(),
             visible: true,
             locked: false,
+            is_facade: false,
             drill_holes: Vec::new(),
         };
         let thick = 18.0;
