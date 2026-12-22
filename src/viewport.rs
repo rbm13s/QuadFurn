@@ -2,6 +2,9 @@ use crate::analysis::{
     analyze_project, compute_section_dimensions_2d, is_facade_part, EngineeringReport,
     SectionDimLine, SectionPlane, SectionPlaneAxis,
 };
+use crate::human_figure::{
+    build_human_figure_boxes, compute_human_origin, HumanFigureConfig, HumanPlacementSide,
+};
 use crate::model::{EdgeId, MaterialId, PartBlock, PartEdges, PartId, PartOrientation, Project};
 use crate::snapping::{
     collect_snap_candidates_2d, collect_snap_candidates_2d_excluding,
@@ -354,6 +357,7 @@ pub struct QuadViewportController {
     pub show_engineering_checks: bool,
     pub hide_facades: bool,
     pub section_plane: SectionPlane,
+    pub human_figure: HumanFigureConfig,
     pub engineering_report: EngineeringReport,
     /// Last active or hovered 2D orthogonal viewport (TopXY, FrontXZ, SideYZ)
     pub last_active_ortho: OrthoAxis,
@@ -387,6 +391,7 @@ impl Default for QuadViewportController {
             show_engineering_checks: true,
             hide_facades: false,
             section_plane: SectionPlane::default(),
+            human_figure: HumanFigureConfig::default(),
             engineering_report: EngineeringReport::default(),
             last_active_ortho: OrthoAxis::TopXY,
             lang: crate::i18n::AppLanguage::Ru,
@@ -3055,6 +3060,22 @@ impl QuadViewportController {
         // 1. Render floor grid Z=0 in 3D
         self.draw_3d_floor_grid(&painter, rect, &vp_mat);
 
+        // 1b. Precompute 3D human reference figure placement & relative depth to the cabinet
+        let human_render_info = if self.human_figure.visible {
+            let (origin, cab_min, cab_max) = compute_human_origin(project, self.human_figure.side);
+            let eye_tmp = self.cam_3d.eye_mm;
+            let fwd_tmp = self.cam_3d.forward_dir();
+            let human_mid = origin + Vec3::new(0.0, 0.0, self.human_figure.height_mm * 0.5);
+            let cab_mid = (cab_min + cab_max) * 0.5;
+            let human_behind = (human_mid - eye_tmp).dot(fwd_tmp) > (cab_mid - eye_tmp).dot(fwd_tmp);
+            Some((origin, cab_min, cab_max, human_behind))
+        } else {
+            None
+        };
+        if let Some((origin, _, _, true)) = human_render_info {
+            self.draw_human_figure_3d(&painter, rect, &vp_mat, self.cam_3d.eye_mm, self.cam_3d.forward_dir(), origin);
+        }
+
         // 2. Collect 3D block faces grouped by part with internal abutment culling,
         // near-plane 3D clipping, and screen-rect 2D clipping.
         let mut parts_to_draw: Vec<PartDrawData> = Vec::new();
@@ -3560,12 +3581,18 @@ impl QuadViewportController {
             }
         }
 
-        // 3b. Engineering check 3D wireframe overlays & 3D section cut plane frame
+        // 3b. Engineering check 3D wireframe overlays, 3D section cut plane, and human reach figure
         if self.show_engineering_checks {
             self.draw_engineering_overlays_3d(&painter, rect, &vp_mat, eye, fwd, project);
         }
         if self.section_plane.is_active() {
             self.draw_section_plane_3d(&painter, rect, &vp_mat, eye, fwd, project);
+        }
+        if let Some((origin, cab_min, cab_max, human_behind)) = human_render_info {
+            if !human_behind {
+                self.draw_human_figure_3d(&painter, rect, &vp_mat, eye, fwd, origin);
+            }
+            self.draw_human_reach_guides_3d(&painter, rect, &vp_mat, eye, fwd, origin, cab_min, cab_max);
         }
 
         // 4. Select part with LMB in 3D viewport (with Shift/Ctrl support for multi-selection):
@@ -3866,7 +3893,272 @@ impl QuadViewportController {
                         self.section_plane.flip = !self.section_plane.flip;
                     }
                 }
+
+                ui.separator();
+
+                // 3D Human Scale & Overhead Reach Figure toggle
+                let hum_on = self.human_figure.visible;
+                let hum_label = if hum_on {
+                    format!("🧍 {:.0}", self.human_figure.height_mm / 10.0)
+                } else {
+                    self.lang.t("viewport.human_scale").to_string()
+                };
+                if ui
+                    .selectable_label(
+                        hum_on,
+                        egui::RichText::new(hum_label)
+                            .size(11.0)
+                            .color(if hum_on {
+                                Color32::from_rgb(130, 235, 195)
+                            } else {
+                                Color32::from_gray(215)
+                            }),
+                    )
+                    .on_hover_text(self.lang.t("viewport.human_scale_tip"))
+                    .clicked()
+                {
+                    self.human_figure.visible = !self.human_figure.visible;
+                }
+
+                if self.human_figure.visible {
+                    for h_cm in [165_i32, 175, 185] {
+                        let h_mm = (h_cm * 10) as f32;
+                        let sel = (self.human_figure.height_mm - h_mm).abs() < 1.0;
+                        if ui
+                            .selectable_label(
+                                sel,
+                                egui::RichText::new(format!("{}", h_cm))
+                                    .size(10.5)
+                                    .color(if sel { Color32::WHITE } else { Color32::from_gray(190) }),
+                            )
+                            .clicked()
+                        {
+                            self.human_figure.height_mm = h_mm;
+                        }
+                    }
+
+                    if ui
+                        .selectable_label(
+                            self.human_figure.side == HumanPlacementSide::Left,
+                            egui::RichText::new("◀").size(10.5).color(Color32::WHITE),
+                        )
+                        .on_hover_text(self.lang.t("viewport.human_side_left_tip"))
+                        .clicked()
+                    {
+                        self.human_figure.side = HumanPlacementSide::Left;
+                    }
+                    if ui
+                        .selectable_label(
+                            self.human_figure.side == HumanPlacementSide::Right,
+                            egui::RichText::new("▶").size(10.5).color(Color32::WHITE),
+                        )
+                        .on_hover_text(self.lang.t("viewport.human_side_right_tip"))
+                        .clicked()
+                    {
+                        self.human_figure.side = HumanPlacementSide::Right;
+                    }
+                }
             });
+    }
+
+    /// Renders the stylized 3D human mannequin standing beside the furniture product.
+    fn draw_human_figure_3d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp_mat: &Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        origin_floor: Vec3,
+    ) {
+        let raise_left = self.human_figure.side == HumanPlacementSide::Right;
+        let boxes = build_human_figure_boxes(origin_floor, self.human_figure.height_mm, raise_left);
+        let light_dir = Vec3::new(-0.45, -0.65, 0.62).normalize();
+        let clip_rect = rect.expand(10.0);
+
+        let cube_faces: [([usize; 4], Vec3); 6] = [
+            ([0, 1, 2, 3], Vec3::new(0.0, 0.0, -1.0)),
+            ([4, 5, 6, 7], Vec3::new(0.0, 0.0, 1.0)),
+            ([0, 1, 5, 4], Vec3::new(0.0, -1.0, 0.0)),
+            ([3, 2, 6, 7], Vec3::new(0.0, 1.0, 0.0)),
+            ([0, 3, 7, 4], Vec3::new(-1.0, 0.0, 0.0)),
+            ([1, 2, 6, 5], Vec3::new(1.0, 0.0, 0.0)),
+        ];
+
+        struct HumanFace {
+            z_depth: f32,
+            screen_pts: Vec<Pos2>,
+            fill_color: Color32,
+            world_verts: [Vec3; 4],
+        }
+
+        let mut faces: Vec<HumanFace> = Vec::with_capacity(boxes.len() * 3);
+
+        for b in &boxes {
+            let verts = b.world_vertices();
+            let rot = b.rotation_matrix();
+
+            for (v_idx, local_norm) in &cube_faces {
+                let world_norm = (rot * (*local_norm)).normalize_or_zero();
+                let q0 = verts[v_idx[0]];
+                let q1 = verts[v_idx[1]];
+                let q2 = verts[v_idx[2]];
+                let q3 = verts[v_idx[3]];
+                let center = (q0 + q1 + q2 + q3) * 0.25;
+
+                if world_norm.dot(eye - center) <= 0.0 {
+                    continue;
+                }
+
+                let clipped_3d =
+                    clip_3d_polygon_near_plane(&[q0, q1, q2, q3], eye, fwd, NEAR_CLIP_MM);
+                if clipped_3d.len() < 3 {
+                    continue;
+                }
+
+                let mut raw_scr = Vec::with_capacity(clipped_3d.len());
+                let mut depth_sum = 0.0_f32;
+                let mut ok = true;
+                for pt in &clipped_3d {
+                    if let Some((sp, _)) = self.cam_3d.project_point(vp_mat, rect, *pt) {
+                        raw_scr.push(sp);
+                        depth_sum += (*pt - eye).dot(fwd);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok || raw_scr.len() < 3 {
+                    continue;
+                }
+
+                let scr_pts = clip_2d_polygon_rect(&raw_scr, clip_rect);
+                if scr_pts.len() < 3 {
+                    continue;
+                }
+
+                let diffuse = (world_norm.dot(light_dir) * 0.35 + 0.72).clamp(0.45, 1.10);
+                let fill_color = Color32::from_rgba_unmultiplied(
+                    (b.color_rgb[0] as f32 * diffuse).min(255.0) as u8,
+                    (b.color_rgb[1] as f32 * diffuse).min(255.0) as u8,
+                    (b.color_rgb[2] as f32 * diffuse).min(255.0) as u8,
+                    225,
+                );
+
+                faces.push(HumanFace {
+                    z_depth: depth_sum / (clipped_3d.len() as f32),
+                    screen_pts: scr_pts,
+                    fill_color,
+                    world_verts: [q0, q1, q2, q3],
+                });
+            }
+        }
+
+        // Back-to-front painter's sort
+        faces.sort_by(|a, b| {
+            b.z_depth
+                .partial_cmp(&a.z_depth)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let edge_stroke = Stroke::new(0.85, Color32::from_rgba_unmultiplied(28, 38, 52, 165));
+        for f in faces {
+            draw_solid_polygon(painter, &f.screen_pts, f.fill_color);
+            for i in 0..4 {
+                if let Some((p1, p2)) = self.project_clipped_segment_3d(
+                    vp_mat,
+                    rect,
+                    eye,
+                    fwd,
+                    f.world_verts[i],
+                    f.world_verts[(i + 1) % 4],
+                ) {
+                    painter.line_segment([p1, p2], edge_stroke);
+                }
+            }
+        }
+    }
+
+    /// Draws overhead fingertip reach line across the cabinet width + height/reach callout badges.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_human_reach_guides_3d(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        vp_mat: &Mat4,
+        eye: Vec3,
+        fwd: Vec3,
+        origin_floor: Vec3,
+        cab_min: Vec3,
+        cab_max: Vec3,
+    ) {
+        let h_mm = self.human_figure.height_mm;
+        let reach_mm = self.human_figure.reach_height_mm();
+        let reach_col = Color32::from_rgb(90, 235, 185);
+        let head_col = Color32::from_rgb(160, 210, 255);
+        let mm_unit = self.lang.dict().unit_mm;
+
+        // Horizontal dashed reach line at Z = reach_mm spanning from fingertips across the cabinet
+        let line_x0 = cab_min.x.min(origin_floor.x);
+        let line_x1 = cab_max.x.max(origin_floor.x);
+        let line_y = origin_floor.y;
+        let p_start = Vec3::new(line_x0, line_y, reach_mm);
+        let p_end = Vec3::new(line_x1, line_y, reach_mm);
+
+        let total_len = (line_x1 - line_x0).max(1.0);
+        let dash_step = 45.0_f32;
+        let mut t = 0.0_f32;
+        while t < total_len {
+            let t_next = (t + dash_step * 0.6).min(total_len);
+            let a = p_start.lerp(p_end, t / total_len);
+            let b = p_start.lerp(p_end, t_next / total_len);
+            if let Some((s1, s2)) = self.project_clipped_segment_3d(vp_mat, rect, eye, fwd, a, b) {
+                painter.line_segment([s1, s2], Stroke::new(1.5, reach_col));
+            }
+            t += dash_step;
+        }
+
+        // Badge at fingertip reach height
+        let reach_anchor = Vec3::new(origin_floor.x, line_y, reach_mm + 45.0);
+        if let Some((sp, _)) = self.cam_3d.project_point(vp_mat, rect, reach_anchor) {
+            if rect.contains(sp) {
+                let text = format!(
+                    "✋ {}: {:.0} {}",
+                    self.lang.t("viewport.human_reach_label"),
+                    reach_mm,
+                    mm_unit
+                );
+                let galley = painter.layout_no_wrap(text, FontId::proportional(10.5), reach_col);
+                let pad = EguiVec2::new(5.0, 2.0);
+                let bg = Rect::from_center_size(sp, galley.size() + pad * 2.0);
+                painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(15, 24, 28, 225));
+                painter.rect_stroke(
+                    bg,
+                    3,
+                    Stroke::new(0.9, Color32::from_rgba_unmultiplied(90, 235, 185, 175)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(bg.min + pad, galley, reach_col);
+            }
+        }
+
+        // Compact badge at head height (standing height)
+        let side_sign = if self.human_figure.side == HumanPlacementSide::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        let head_anchor = Vec3::new(origin_floor.x + side_sign * 190.0, line_y, h_mm);
+        if let Some((sp, _)) = self.cam_3d.project_point(vp_mat, rect, head_anchor) {
+            if rect.contains(sp) {
+                let text = format!("🧍 {:.0} {}", h_mm, mm_unit);
+                let galley = painter.layout_no_wrap(text, FontId::proportional(10.0), head_col);
+                let pad = EguiVec2::new(4.0, 1.5);
+                let bg = Rect::from_center_size(sp, galley.size() + pad * 2.0);
+                painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(15, 22, 30, 215));
+                painter.galley(bg.min + pad, galley, head_col);
+            }
+        }
     }
 
     /// Renders a textured 3D quadrilateral with perspective-correct 3D tessellation and symmetric center X-split.

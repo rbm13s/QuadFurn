@@ -5,6 +5,7 @@ mod batch_screenshot;
 mod cutter;
 mod export;
 pub mod glossary;
+mod human_figure;
 mod i18n;
 mod model;
 mod snapping;
@@ -1969,6 +1970,10 @@ impl eframe::App for QuadFurnApp {
                         ui.checkbox(
                             &mut doc.viewport_ctrl.show_engineering_checks,
                             lang.t("menu.view.highlight_issues"),
+                        );
+                        ui.checkbox(
+                            &mut doc.viewport_ctrl.human_figure.visible,
+                            lang.t("menu.view.human_scale"),
                         );
                         ui.checkbox(
                             &mut doc.viewport_ctrl.cam_3d.z_order,
