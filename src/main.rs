@@ -7,6 +7,8 @@ mod export;
 pub mod glossary;
 mod human_figure;
 mod i18n;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_server;
 mod model;
 mod snapping;
 pub mod theme;
@@ -14,6 +16,7 @@ mod ui_panels;
 pub mod update_checker;
 mod viewport;
 mod web;
+mod wizards;
 
 pub use crate::theme::ThemeChoice;
 
@@ -40,6 +43,10 @@ fn default_tree_height() -> f32 {
     260.0
 }
 
+fn default_mcp_port() -> u16 {
+    47321
+}
+
 /// Program settings (saved on disk in `%APPDATA%\QuadFurn\settings.json`)
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AppSettings {
@@ -54,6 +61,10 @@ pub struct AppSettings {
     pub tools_two_columns: bool,
     #[serde(default = "default_tree_height")]
     pub hierarchy_tree_height: f32,
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
 }
 
 impl Default for AppSettings {
@@ -65,6 +76,8 @@ impl Default for AppSettings {
             z_order: true,
             tools_two_columns: false,
             hierarchy_tree_height: 260.0,
+            mcp_enabled: false,
+            mcp_port: default_mcp_port(),
         }
     }
 }
@@ -414,6 +427,13 @@ pub struct QuadFurnApp {
     pub show_hotkeys_modal: bool,
     /// Whether the About QuadFurn modal window is open
     pub show_about_modal: bool,
+    /// Embedded local HTTP MCP server settings & runtime handle (desktop only)
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub mcp_server: Option<mcp_server::McpServerHandle>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub mcp_error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub update_receiver: Option<std::sync::mpsc::Receiver<String>>,
     pub available_update: Option<String>,
@@ -457,6 +477,12 @@ impl Default for QuadFurnApp {
             hierarchy_tree_height: settings.hierarchy_tree_height,
             show_hotkeys_modal: false,
             show_about_modal: false,
+            mcp_enabled: settings.mcp_enabled,
+            mcp_port: settings.mcp_port.max(1024),
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_server: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             update_receiver: update_checker::start_background_check(),
             available_update: None,
@@ -482,6 +508,8 @@ impl QuadFurnApp {
             z_order: self.z_order,
             tools_two_columns: self.tools_two_columns,
             hierarchy_tree_height: self.hierarchy_tree_height,
+            mcp_enabled: self.mcp_enabled,
+            mcp_port: self.mcp_port,
         };
         cfg.save()
     }
@@ -1239,6 +1267,103 @@ impl QuadFurnApp {
                         "https://github.com/RBM13S/QuadFurn",
                         "https://github.com/RBM13S/QuadFurn",
                     );
+
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(lang.t("mcp.section_title"))
+                                .strong()
+                                .size(14.0),
+                        );
+                        ui.add_space(4.0);
+
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .checkbox(&mut self.mcp_enabled, lang.t("mcp.enable_checkbox"))
+                                .changed()
+                            {
+                                self.mcp_error = None;
+                                changed = true;
+                            }
+                            ui.add_space(8.0);
+                            ui.label(lang.t("mcp.port_label"));
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut self.mcp_port)
+                                        .range(1024..=65535)
+                                        .speed(1),
+                                )
+                                .changed()
+                            {
+                                self.mcp_error = None;
+                                changed = true;
+                            }
+                        });
+
+                        if changed {
+                            self.sync_mcp_server(ctx);
+                            let _ = self.save_settings();
+                        }
+
+                        ui.add_space(4.0);
+                        let is_dark = ui.visuals().dark_mode;
+                        if let Some(ref handle) = self.mcp_server {
+                            let url = format!("http://127.0.0.1:{}/mcp", handle.port());
+                            let ok_col = if is_dark {
+                                Color32::from_rgb(95, 225, 145)
+                            } else {
+                                Color32::from_rgb(20, 130, 65)
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "🟢 {} {}",
+                                    lang.t("mcp.status_running"),
+                                    url
+                                ))
+                                .color(ok_col)
+                                .small(),
+                            );
+                        } else if let Some(ref err) = self.mcp_error {
+                            ui.label(
+                                RichText::new(format!("✖ {}", err))
+                                    .color(Color32::from_rgb(235, 85, 85))
+                                    .small(),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!("⚪ {}", lang.t("mcp.status_stopped")))
+                                    .color(Color32::GRAY)
+                                    .small(),
+                            );
+                        }
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(lang.t("mcp.copy_config_btn")).clicked() {
+                                let cfg_json =
+                                    mcp_server::McpServerHandle::client_config_json(self.mcp_port);
+                                ctx.copy_text(cfg_json);
+                                self.status_msg = lang.t("mcp.config_copied").to_string();
+                            }
+                            if self.status_msg == lang.t("mcp.config_copied") {
+                                let ok_col = if is_dark {
+                                    Color32::from_rgb(95, 225, 145)
+                                } else {
+                                    Color32::from_rgb(20, 130, 65)
+                                };
+                                ui.label(
+                                    RichText::new(format!("✔ {}", lang.t("mcp.config_copied")))
+                                        .color(ok_col)
+                                        .small(),
+                                );
+                            }
+                        });
+                    }
+
                     ui.add_space(12.0);
                     if ui.button(lang.t("modal.close")).clicked() {
                         self.show_about_modal = false;
@@ -1249,11 +1374,253 @@ impl QuadFurnApp {
             self.show_about_modal = false;
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_mcp_server(&mut self, ctx: &egui::Context) {
+        if !self.mcp_enabled {
+            if let Some(mut handle) = self.mcp_server.take() {
+                handle.stop();
+            }
+            self.mcp_error = None;
+            return;
+        }
+        let needs_restart = match &self.mcp_server {
+            Some(h) => h.port() != self.mcp_port,
+            None => self.mcp_error.is_none(),
+        };
+        if needs_restart {
+            if let Some(mut old) = self.mcp_server.take() {
+                old.stop();
+            }
+            match mcp_server::McpServerHandle::start(self.mcp_port, ctx.clone()) {
+                Ok(handle) => {
+                    self.mcp_server = Some(handle);
+                    self.mcp_error = None;
+                }
+                Err(e) => {
+                    self.mcp_error = Some(e);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn process_mcp_requests(&mut self, ctx: &egui::Context) {
+        self.sync_mcp_server(ctx);
+        let mut pending = Vec::new();
+        if let Some(ref handle) = self.mcp_server {
+            while let Some(req) = handle.try_recv() {
+                pending.push(req);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let mut host = AppMcpHost { app: self, ctx };
+        for req in pending {
+            let reply = mcp_server::execute_mcp_tool(&mut host, &req.name, &req.arguments);
+            let _ = req.reply_tx.send(reply);
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct AppMcpHost<'a> {
+    app: &'a mut QuadFurnApp,
+    ctx: &'a egui::Context,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> mcp_server::McpHost for AppMcpHost<'a> {
+    fn list_tabs(&self) -> Vec<serde_json::Value> {
+        self.app
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                serde_json::json!({
+                    "index": i,
+                    "name": d.project.name,
+                    "parts_count": d.project.parts.len(),
+                    "dirty": d.is_dirty(),
+                    "file_path": d.file_path.as_ref().map(|p| p.display().to_string())
+                })
+            })
+            .collect()
+    }
+
+    fn active_tab_index(&self) -> Option<usize> {
+        if self.app.documents.is_empty() {
+            None
+        } else {
+            Some(self.app.active_doc_idx)
+        }
+    }
+
+    fn switch_tab(&mut self, index: usize) -> Result<(), String> {
+        if index < self.app.documents.len() {
+            self.app.active_doc_idx = index;
+            self.app.active_tab = AppTab::Designer4View;
+            Ok(())
+        } else {
+            Err(format!("Tab index {} out of range", index))
+        }
+    }
+
+    fn create_project_tab(&mut self, name: &str, template: &str, lang: AppLanguage) -> usize {
+        let mut p = if template == "demo_cabinet" {
+            Project::new_demo_cabinet_i18n(lang)
+        } else {
+            Project::new_empty_i18n(name, lang)
+        };
+        p.name = name.to_string();
+        let mut doc = FurnitureDocument::new(p);
+        doc.viewport_ctrl.cam_3d.z_order = self.app.z_order;
+        self.app.documents.push(doc);
+        self.app.active_doc_idx = self.app.documents.len() - 1;
+        self.app.active_tab = AppTab::Designer4View;
+        self.app.active_doc_idx
+    }
+
+    fn open_project_file(&mut self, path: &std::path::Path) -> Result<usize, String> {
+        let txt = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+        let mut proj: Project = serde_json::from_str(&txt)
+            .map_err(|e| format!("Invalid project JSON: {}", e))?;
+        proj.migrate_legacy_facades_if_needed(&txt);
+        let mut new_doc = FurnitureDocument::new(proj);
+        new_doc.viewport_ctrl.cam_3d.z_order = self.app.z_order;
+        new_doc.mark_saved(Some(path.to_path_buf()));
+        new_doc.load_project_textures(self.ctx, Some(path), self.app.language);
+        self.app.documents.push(new_doc);
+        self.app.active_doc_idx = self.app.documents.len() - 1;
+        self.app.active_tab = AppTab::Designer4View;
+        self.app.record_recent_project(path.to_path_buf());
+        Ok(self.app.active_doc_idx)
+    }
+
+    fn save_active_project(&mut self, path: Option<&std::path::Path>) -> Result<String, String> {
+        let doc = self
+            .app
+            .documents
+            .get_mut(self.app.active_doc_idx)
+            .ok_or("No active project tab")?;
+        let target = path
+            .map(|p| p.to_path_buf())
+            .or_else(|| doc.file_path.clone())
+            .ok_or("No file path specified and project was not previously saved")?;
+        let json = serde_json::to_string_pretty(&doc.project)
+            .map_err(|e| format!("Serialize error: {}", e))?;
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        std::fs::write(&target, &json)
+            .map_err(|e| format!("Write error ({}): {}", target.display(), e))?;
+        doc.mark_saved(Some(target.clone()));
+        self.app.record_recent_project(target.clone());
+        Ok(target.display().to_string())
+    }
+
+    fn active_project(&self) -> Option<&Project> {
+        self.app
+            .documents
+            .get(self.app.active_doc_idx)
+            .map(|d| &d.project)
+    }
+
+    fn active_project_mut_with_undo(&mut self) -> Option<&mut Project> {
+        let doc = self.app.documents.get_mut(self.app.active_doc_idx)?;
+        QuadFurnApp::push_undo(&mut doc.undo_stack, &doc.project);
+        Some(&mut doc.project)
+    }
+
+    fn undo_active(&mut self) -> bool {
+        if let Some(doc) = self.app.documents.get_mut(self.app.active_doc_idx) {
+            if let Some(prev) = doc.undo_stack.pop() {
+                doc.project = prev;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn active_language(&self) -> AppLanguage {
+        self.app.language
+    }
+
+    fn fit_active_viewports(&mut self) {
+        if let Some(doc) = self.app.documents.get_mut(self.app.active_doc_idx) {
+            doc.viewport_ctrl.fit_all_to_window(&doc.project);
+        }
+    }
+
+    fn select_parts_in_active(&mut self, part_ids: &[PartId], fit_view: bool) {
+        if let Some(doc) = self.app.documents.get_mut(self.app.active_doc_idx) {
+            doc.selected_part = part_ids.first().copied();
+            doc.viewport_ctrl.selected_parts = part_ids.to_vec();
+            doc.selected_group = None;
+            if fit_view {
+                doc.viewport_ctrl.fit_all_to_window(&doc.project);
+            }
+            self.app.active_tab = AppTab::Designer4View;
+        }
+    }
+
+    fn apply_material_texture_bytes(
+        &mut self,
+        material_id: MaterialId,
+        bytes: Vec<u8>,
+        filename: String,
+        embed_base64: bool,
+    ) -> Result<[u8; 3], String> {
+        let avg_rgb = mcp_server::compute_average_rgb(&bytes)?;
+        let lang = self.app.language;
+        let doc = self
+            .app
+            .documents
+            .get_mut(self.app.active_doc_idx)
+            .ok_or("No active project tab")?;
+        let mat_name = doc
+            .project
+            .get_material(material_id)
+            .map(|m| m.name.clone())
+            .ok_or_else(|| format!("Material {} not found", material_id))?;
+
+        let tex_info = load_texture_from_memory(self.ctx, &bytes, &mat_name, lang)?;
+        doc.loaded_textures.insert(material_id, tex_info.handle);
+        if let Some(w) = tex_info.warning {
+            doc.texture_warnings.insert(material_id, w);
+        } else {
+            doc.texture_warnings.remove(&material_id);
+        }
+
+        if let Some(m) = doc
+            .project
+            .materials
+            .iter_mut()
+            .find(|m| m.id == material_id)
+        {
+            m.color_rgb = avg_rgb;
+            m.texture_relative_path = Some(filename);
+            m.texture_path = None;
+            if embed_base64 {
+                use base64::Engine;
+                m.texture_base64 =
+                    Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+            }
+        }
+        Ok(avg_rgb)
+    }
 }
 
 impl eframe::App for QuadFurnApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.process_mcp_requests(ctx);
         if self.startup_maximize_frames < 2 {
             self.startup_maximize_frames += 1;
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
@@ -2905,6 +3272,18 @@ impl eframe::App for QuadFurnApp {
                     ui.label(&self.status_msg);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(d.start_footer_status).color(Color32::GRAY));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(ref handle) = self.mcp_server {
+                            let badge = format!("🤖 MCP :{}", handle.port());
+                            if ui
+                                .small_button(
+                                    RichText::new(badge).color(Color32::from_rgb(90, 220, 145)),
+                                )
+                                .clicked()
+                            {
+                                self.show_about_modal = true;
+                            }
+                        }
                     });
                 });
             });
@@ -2933,6 +3312,18 @@ impl eframe::App for QuadFurnApp {
                             doc.project.parts.len(),
                         );
                         ui.label(RichText::new(right_footer).color(Color32::GRAY));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(ref handle) = self.mcp_server {
+                            let badge = format!("🤖 MCP :{}", handle.port());
+                            if ui
+                                .small_button(
+                                    RichText::new(badge).color(Color32::from_rgb(90, 220, 145)),
+                                )
+                                .clicked()
+                            {
+                                self.show_about_modal = true;
+                            }
+                        }
                     });
                 });
             });
