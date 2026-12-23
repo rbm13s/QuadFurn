@@ -7,11 +7,18 @@
     <link rel="icon" type="image/x-icon" href="icon.ico">
     
 <script type="module">
-import init, * as bindings from './quadfurn-6fe5b6a161dd5820.js';
-const wasm = await init({ module_or_path: './quadfurn-6fe5b6a161dd5820_bg.wasm' });
-
+import init, * as bindings from './quadfurn-eb0f65bae0eff7b6.js';
 
 window.wasmBindings = bindings;
+
+let wasm;
+try {
+
+    wasm = await init({ module_or_path: './quadfurn-02e37e196657c0c2_bg.wasm' });
+} catch (error) {
+    dispatchEvent(new CustomEvent("TrunkApplicationStartupFailed", {detail: {error}}));
+    throw error;
+}
 
 
 dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
@@ -73,7 +80,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             color: #64748b;
         }
     </style>
-<link rel="modulepreload" href="./quadfurn-6fe5b6a161dd5820.js" crossorigin="anonymous" integrity="sha384-djQOC2dIQM/9WUoNrFFIpgCftdG0tGobP8ZDN6UDRvWBhPgGfd5hM5suogYBmHyV"><link rel="preload" href="./quadfurn-6fe5b6a161dd5820_bg.wasm" crossorigin="anonymous" integrity="sha384-oq5Rch9Lt2+cviWPenyyFm5+AvZp9gQbAPc4SzNmxiI6imMoYcqIziHlsn8mIgBT" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./quadfurn-eb0f65bae0eff7b6.js" crossorigin="anonymous" integrity="sha384-HoEXvBzv+Gnrz5y8gts7wyM/fAybyPlPijsdAliLwwzMQzI7P7UAEBpqRVv1j3GN"><link rel="preload" href="./quadfurn-02e37e196657c0c2_bg.wasm" crossorigin="anonymous" integrity="sha384-DX9gML+RjPsciVQQpyaMxJZVb163ol7bdwj/mySxpN9yMmQJceEpDcejB3avlf/L" as="fetch" type="application/wasm"></head>
 <body>
     <div id="loading_text" class="loading-wrap">
         <div class="spinner"></div>
