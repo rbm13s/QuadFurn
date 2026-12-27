@@ -2878,6 +2878,20 @@ impl QuadViewportController {
         }
     }
 
+    /// Renders a clean, edge-to-edge 3D viewport for the minimalist Viewer Mode
+    /// (orbit, pinch-to-zoom, two-finger pan, no editor overlays or selection).
+    pub fn render_3d_viewer_only(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        project: &Project,
+        loaded_textures: &HashMap<MaterialId, TextureHandle>,
+    ) {
+        let mut no_selection: Option<PartId> = None;
+        self.selected_parts.clear();
+        self.render_3d_pane_internal(ui, rect, project, &mut no_selection, loaded_textures, true);
+    }
+
     /// Interactive 3D viewport rendering (Perspective, perspective-correct textures/colors, edge banding, Orbit controls, and first-person Z-Noclip)
     fn render_3d_pane(
         &mut self,
@@ -2886,6 +2900,18 @@ impl QuadViewportController {
         project: &Project,
         selected_part: &mut Option<PartId>,
         loaded_textures: &HashMap<MaterialId, TextureHandle>,
+    ) {
+        self.render_3d_pane_internal(ui, rect, project, selected_part, loaded_textures, false);
+    }
+
+    fn render_3d_pane_internal(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        project: &Project,
+        selected_part: &mut Option<PartId>,
+        loaded_textures: &HashMap<MaterialId, TextureHandle>,
+        viewer_only: bool,
     ) {
         self.last_pane_sizes[3] = rect.size();
 
@@ -2904,7 +2930,7 @@ impl QuadViewportController {
             .unwrap_or(false)
             || resp.hovered();
 
-        if !text_input_busy && (pointer_in_3d || self.cam_3d.noclip_active) {
+        if !viewer_only && !text_input_busy && (pointer_in_3d || self.cam_3d.noclip_active) {
             if self.cam_3d.noclip_active && crate::web::check_and_clear_pointer_lock_lost() {
                 self.cam_3d.noclip_active = false;
                 self.cam_3d.sync_orbit_from_eye();
@@ -3018,38 +3044,57 @@ impl QuadViewportController {
             // Request frame repaint for smooth WASD flight
             ui.ctx().request_repaint();
         } else {
-            // Standard CAD Orbit mode:
-            // Camera rotation via dragging RMB, LMB on background, or MMB
-            if resp.dragged_by(egui::PointerButton::Secondary)
-                || (resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift))
-            {
-                let d = resp.drag_delta();
-                self.cam_3d.yaw_rad -= d.x * 0.007;
-                self.cam_3d.pitch_rad = (self.cam_3d.pitch_rad - d.y * 0.007).clamp(-1.52, 1.52);
+            // Multi-touch gestures (pinch-to-zoom + two-finger pan) for phones & tablets
+            let multi_touch = ui.input(|i| i.multi_touch());
+            if let Some(mt) = multi_touch {
+                if (mt.zoom_delta - 1.0).abs() > 1e-4 {
+                    let zoom = mt.zoom_delta.clamp(0.5, 2.0);
+                    self.cam_3d.orbit_distance_mm =
+                        (self.cam_3d.orbit_distance_mm / zoom).clamp(120.0, 15_000.0);
+                }
+                if mt.translation_delta.length_sq() > 1e-4 {
+                    let right = self.cam_3d.right_dir();
+                    let up = self.cam_3d.up_dir();
+                    let pan_scale = self.cam_3d.orbit_distance_mm * 0.0014;
+                    self.cam_3d.orbit_target_mm -= right * (mt.translation_delta.x * pan_scale);
+                    self.cam_3d.orbit_target_mm += up * (mt.translation_delta.y * pan_scale);
+                }
                 self.cam_3d.sync_eye_from_orbit();
-            }
-
-            // Camera panning (MMB or Shift + RMB/LMB)
-            if resp.dragged_by(egui::PointerButton::Middle)
-                || (resp.dragged() && ui.input(|i| i.modifiers.shift))
-            {
-                let d = resp.drag_delta();
-                let right = self.cam_3d.right_dir();
-                let up = self.cam_3d.up_dir();
-                let pan_scale = self.cam_3d.orbit_distance_mm * 0.0012;
-                self.cam_3d.orbit_target_mm -= right * (d.x * pan_scale);
-                self.cam_3d.orbit_target_mm += up * (d.y * pan_scale);
-                self.cam_3d.sync_eye_from_orbit();
-            }
-
-            // Mouse wheel zoom in 3D
-            if resp.hovered() {
-                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                if scroll_y.abs() > 0.1 {
-                    self.cam_3d.orbit_distance_mm = (self.cam_3d.orbit_distance_mm
-                        * (1.0 - scroll_y * 0.0015))
-                        .clamp(120.0, 15_000.0);
+            } else {
+                // Standard CAD Orbit mode (mouse or single-finger touch):
+                // Camera rotation via dragging RMB, LMB on background, or single-finger swipe
+                if resp.dragged_by(egui::PointerButton::Secondary)
+                    || (resp.dragged_by(egui::PointerButton::Primary)
+                        && !ui.input(|i| i.modifiers.shift))
+                {
+                    let d = resp.drag_delta();
+                    self.cam_3d.yaw_rad -= d.x * 0.007;
+                    self.cam_3d.pitch_rad = (self.cam_3d.pitch_rad - d.y * 0.007).clamp(-1.52, 1.52);
                     self.cam_3d.sync_eye_from_orbit();
+                }
+
+                // Camera panning (MMB or Shift + RMB/LMB)
+                if resp.dragged_by(egui::PointerButton::Middle)
+                    || (resp.dragged() && ui.input(|i| i.modifiers.shift))
+                {
+                    let d = resp.drag_delta();
+                    let right = self.cam_3d.right_dir();
+                    let up = self.cam_3d.up_dir();
+                    let pan_scale = self.cam_3d.orbit_distance_mm * 0.0012;
+                    self.cam_3d.orbit_target_mm -= right * (d.x * pan_scale);
+                    self.cam_3d.orbit_target_mm += up * (d.y * pan_scale);
+                    self.cam_3d.sync_eye_from_orbit();
+                }
+
+                // Mouse wheel zoom in 3D
+                if resp.hovered() {
+                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll_y.abs() > 0.1 {
+                        self.cam_3d.orbit_distance_mm = (self.cam_3d.orbit_distance_mm
+                            * (1.0 - scroll_y * 0.0015))
+                            .clamp(120.0, 15_000.0);
+                        self.cam_3d.sync_eye_from_orbit();
+                    }
                 }
             }
         }
@@ -3593,6 +3638,10 @@ impl QuadViewportController {
                 self.draw_human_figure_3d(&painter, rect, &vp_mat, eye, fwd, origin);
             }
             self.draw_human_reach_guides_3d(&painter, rect, &vp_mat, eye, fwd, origin, cab_min, cab_max);
+        }
+
+        if viewer_only {
+            return;
         }
 
         // 4. Select part with LMB in 3D viewport (with Shift/Ctrl support for multi-selection):

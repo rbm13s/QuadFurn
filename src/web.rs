@@ -148,6 +148,43 @@ pub fn detect_browser_language() -> Option<crate::i18n::AppLanguage> {
     None
 }
 
+/// Detects whether the WebAssembly app was launched in minimalist mobile-friendly 3D Viewer mode
+/// via URL query parameters (`?viewer=1`, `?viewer=true`, or `?mode=viewer`).
+#[cfg(target_arch = "wasm32")]
+pub fn detect_viewer_mode() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Ok(search) = window.location().search() else {
+        return false;
+    };
+    let search = search.trim_start_matches('?');
+    for pair in search.split('&') {
+        let mut parts = pair.split('=');
+        if let Some(k) = parts.next() {
+            let v = parts.next().unwrap_or("");
+            if k.eq_ignore_ascii_case("viewer")
+                && (v.is_empty()
+                    || v == "1"
+                    || v.eq_ignore_ascii_case("true")
+                    || v.eq_ignore_ascii_case("yes"))
+            {
+                return true;
+            }
+            if k.eq_ignore_ascii_case("mode") && v.eq_ignore_ascii_case("viewer") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+pub fn detect_viewer_mode() -> bool {
+    false
+}
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub static WEB_UNDO_TRIGGERED: AtomicBool = AtomicBool::new(false);

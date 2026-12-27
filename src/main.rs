@@ -427,6 +427,10 @@ pub struct QuadFurnApp {
     pub show_hotkeys_modal: bool,
     /// Whether the About QuadFurn modal window is open
     pub show_about_modal: bool,
+    /// Minimalist mobile-friendly 3D Viewer mode (open, orbit/zoom/pan, close only)
+    pub viewer_mode: bool,
+    /// Optional error message shown on the empty 3D Viewer screen if a file failed to load
+    pub viewer_error: Option<String>,
     /// Embedded local HTTP MCP server settings & runtime handle (desktop only)
     pub mcp_enabled: bool,
     pub mcp_port: u16,
@@ -477,6 +481,8 @@ impl Default for QuadFurnApp {
             hierarchy_tree_height: settings.hierarchy_tree_height,
             show_hotkeys_modal: false,
             show_about_modal: false,
+            viewer_mode: crate::web::detect_viewer_mode(),
+            viewer_error: None,
             mcp_enabled: settings.mcp_enabled,
             mcp_port: settings.mcp_port.max(1024),
             #[cfg(not(target_arch = "wasm32"))]
@@ -560,6 +566,11 @@ impl QuadFurnApp {
                     new_doc.viewport_ctrl.cam_3d.z_order = self.z_order;
                     new_doc.mark_saved(Some(path.to_path_buf()));
                     new_doc.load_project_textures(ctx, Some(path), self.language);
+                    if self.viewer_mode {
+                        new_doc.viewport_ctrl.fit_all_to_window(&new_doc.project);
+                        self.documents.clear();
+                        self.viewer_error = None;
+                    }
                     self.documents.push(new_doc);
                     self.active_doc_idx = self.documents.len() - 1;
                     self.active_tab = AppTab::Designer4View;
@@ -568,11 +579,17 @@ impl QuadFurnApp {
                         format!("{}: {}", self.language.t("Product opened"), path.display());
                 }
                 Err(e) => {
+                    if self.viewer_mode {
+                        self.viewer_error = Some(self.language.t("viewer.load_error").to_string());
+                    }
                     self.status_msg =
                         format!("{}: {}", self.language.t("Error reading project"), e);
                 }
             },
             Err(e) => {
+                if self.viewer_mode {
+                    self.viewer_error = Some(self.language.t("viewer.load_error").to_string());
+                }
                 self.status_msg = format!(
                     "{} ({}): {}",
                     self.language.t("Failed to open file"),
@@ -601,6 +618,248 @@ impl QuadFurnApp {
         {
             let _ = ctx;
             crate::web::pick_project_file_web();
+        }
+    }
+
+    /// Renders the minimalist mobile-friendly 3D Viewer mode (only Open, Orbit/Zoom/Pan, Reset, Close).
+    fn render_viewer_mode(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let lang = self.language;
+        let bg = Color32::from_rgb(22, 26, 32);
+
+        if self.documents.is_empty() {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(bg))
+                .show(ui, |ui| {
+                    let avail = ui.available_size();
+                    let card_w = (avail.x - 32.0).clamp(240.0, 400.0);
+                    let top_pad = ((avail.y - 260.0) * 0.42).max(24.0);
+
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(top_pad);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(30, 36, 46))
+                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(56, 68, 86)))
+                            .corner_radius(14.0)
+                            .inner_margin(egui::Margin::symmetric(24, 28))
+                            .show(ui, |ui| {
+                                ui.set_width(card_w - 48.0);
+                                ui.vertical_centered(|ui| {
+                                    if let Some(ref tex) = self.app_icon_tex {
+                                        ui.add(
+                                            egui::Image::new(tex)
+                                                .fit_to_exact_size(egui::vec2(56.0, 56.0)),
+                                        );
+                                        ui.add_space(10.0);
+                                    }
+                                    ui.label(
+                                        RichText::new(lang.t("viewer.title"))
+                                            .size(22.0)
+                                            .strong()
+                                            .color(Color32::from_rgb(241, 245, 249)),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(lang.t("viewer.subtitle"))
+                                            .size(13.5)
+                                            .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                    ui.add_space(20.0);
+
+                                    let open_btn = egui::Button::new(
+                                        RichText::new(lang.t("viewer.open_btn"))
+                                            .size(15.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(37, 99, 235))
+                                    .corner_radius(10.0)
+                                    .min_size(egui::vec2((card_w - 48.0).max(180.0), 48.0));
+
+                                    if ui.add(open_btn).clicked() {
+                                        self.viewer_error = None;
+                                        self.open_project_interactive(&ctx);
+                                    }
+
+                                    if let Some(ref err) = self.viewer_error {
+                                        ui.add_space(12.0);
+                                        ui.label(
+                                            RichText::new(format!("✖ {}", err))
+                                                .size(12.5)
+                                                .color(Color32::from_rgb(248, 113, 113)),
+                                        );
+                                    }
+                                });
+                            });
+                    });
+                });
+            return;
+        }
+
+        let mut open_another = false;
+        let mut close_project = false;
+        let mut reset_camera = false;
+        let mut toggle_human = false;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(bg))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let (proj_name, human_visible) =
+                    if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
+                        doc.viewport_ctrl.lang = lang;
+                        doc.viewport_ctrl.render_3d_viewer_only(
+                            ui,
+                            rect,
+                            &doc.project,
+                            &doc.loaded_textures,
+                        );
+                        (doc.project.name.clone(), doc.viewport_ctrl.human_figure.visible)
+                    } else {
+                        (String::new(), false)
+                    };
+
+                // Top floating bar: project title (left) + Open / Close buttons (right)
+                let top_w = (rect.width() - 20.0).max(160.0);
+                egui::Area::new(ui.make_persistent_id("viewer_top_overlay"))
+                    .fixed_pos(rect.min + egui::vec2(10.0, 10.0))
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        ui.set_width(top_w);
+                        ui.horizontal(|ui| {
+                            // Project name pill (hidden on ultra-narrow screens if empty)
+                            if !proj_name.is_empty() {
+                                egui::Frame::NONE
+                                    .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 205))
+                                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(51, 65, 85)))
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width((top_w - 210.0).max(80.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&proj_name)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(Color32::from_rgb(241, 245, 249)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let close_btn = egui::Button::new(
+                                        RichText::new(lang.t("viewer.close_btn"))
+                                            .size(13.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgba_unmultiplied(185, 28, 28, 220))
+                                    .corner_radius(10.0)
+                                    .min_size(egui::vec2(40.0, 36.0));
+                                    if ui.add(close_btn).clicked() {
+                                        close_project = true;
+                                    }
+
+                                    ui.add_space(6.0);
+
+                                    let open_btn = egui::Button::new(
+                                        RichText::new(lang.t("viewer.open_short"))
+                                            .size(13.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgba_unmultiplied(30, 41, 59, 220))
+                                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(71, 85, 105)))
+                                    .corner_radius(10.0)
+                                    .min_size(egui::vec2(40.0, 36.0));
+                                    if ui.add(open_btn).clicked() {
+                                        open_another = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                // Bottom floating pill: touch gesture hint + reset view button
+                egui::Area::new(ui.make_persistent_id("viewer_bottom_overlay"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 195))
+                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(51, 65, 85)))
+                            .corner_radius(20.0)
+                            .inner_margin(egui::Margin::symmetric(14, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(lang.t("viewer.touch_hint"))
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(203, 213, 225)),
+                                    );
+                                    ui.add_space(6.0);
+                                    let human_btn = egui::Button::new(
+                                        RichText::new("🧍").size(14.0).color(if human_visible {
+                                            Color32::from_rgb(130, 235, 195)
+                                        } else {
+                                            Color32::WHITE
+                                        }),
+                                    )
+                                    .fill(if human_visible {
+                                        Color32::from_rgb(20, 95, 78)
+                                    } else {
+                                        Color32::from_rgb(51, 65, 85)
+                                    })
+                                    .corner_radius(12.0)
+                                    .min_size(egui::vec2(28.0, 26.0));
+                                    if ui
+                                        .add(human_btn)
+                                        .on_hover_text(lang.t("viewport.human_scale_tip"))
+                                        .clicked()
+                                    {
+                                        toggle_human = true;
+                                    }
+                                    ui.add_space(2.0);
+                                    let reset_btn = egui::Button::new(
+                                        RichText::new("↺").size(14.0).color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(51, 65, 85))
+                                    .corner_radius(12.0)
+                                    .min_size(egui::vec2(28.0, 26.0));
+                                    if ui
+                                        .add(reset_btn)
+                                        .on_hover_text(lang.t("viewer.reset_view"))
+                                        .clicked()
+                                    {
+                                        reset_camera = true;
+                                    }
+                                });
+                            });
+                    });
+            });
+
+        if toggle_human {
+            if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
+                doc.viewport_ctrl.human_figure.visible = !doc.viewport_ctrl.human_figure.visible;
+            }
+        }
+        if reset_camera {
+            if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
+                doc.viewport_ctrl.fit_all_to_window(&doc.project);
+            }
+        }
+        if open_another {
+            self.viewer_error = None;
+            self.open_project_interactive(&ctx);
+        }
+        if close_project {
+            self.documents.clear();
+            self.active_doc_idx = 0;
+            self.viewer_error = None;
         }
     }
 
@@ -1671,24 +1930,37 @@ impl eframe::App for QuadFurnApp {
 
             if let Ok(mut uploads) = crate::web::PENDING_PROJECT_UPLOADS.lock() {
                 for (name, bytes) in uploads.drain(..) {
-                    if let Ok(mut proj) = serde_json::from_slice::<Project>(&bytes) {
-                        if let Ok(raw_str) = std::str::from_utf8(&bytes) {
-                            proj.migrate_legacy_facades_if_needed(raw_str);
+                    match serde_json::from_slice::<Project>(&bytes) {
+                        Ok(mut proj) => {
+                            if let Ok(raw_str) = std::str::from_utf8(&bytes) {
+                                proj.migrate_legacy_facades_if_needed(raw_str);
+                            }
+                            if proj.name.is_empty() {
+                                proj.name = name
+                                    .trim_end_matches(".qfurn")
+                                    .trim_end_matches(".json")
+                                    .to_string();
+                            }
+                            let mut doc = FurnitureDocument::new(proj);
+                            doc.viewport_ctrl.cam_3d.z_order = self.z_order;
+                            doc.mark_saved(None);
+                            doc.load_project_textures(ctx, None, self.language);
+                            if self.viewer_mode {
+                                doc.viewport_ctrl.fit_all_to_window(&doc.project);
+                                self.documents.clear();
+                                self.viewer_error = None;
+                            }
+                            self.documents.push(doc);
+                            self.active_doc_idx = self.documents.len() - 1;
+                            self.active_tab = AppTab::Designer4View;
+                            ctx.request_repaint();
                         }
-                        if proj.name.is_empty() {
-                            proj.name = name
-                                .trim_end_matches(".qfurn")
-                                .trim_end_matches(".json")
-                                .to_string();
+                        Err(_) if self.viewer_mode => {
+                            self.viewer_error =
+                                Some(self.language.t("viewer.load_error").to_string());
+                            ctx.request_repaint();
                         }
-                        let mut doc = FurnitureDocument::new(proj);
-                        doc.viewport_ctrl.cam_3d.z_order = self.z_order;
-                        doc.mark_saved(None);
-                        doc.load_project_textures(ctx, None, self.language);
-                        self.documents.push(doc);
-                        self.active_doc_idx = self.documents.len() - 1;
-                        self.active_tab = AppTab::Designer4View;
-                        ctx.request_repaint();
+                        Err(_) => {}
                     }
                 }
             }
@@ -1772,15 +2044,20 @@ impl eframe::App for QuadFurnApp {
                                 .trim_end_matches(".json")
                                 .to_string();
                         }
-                        let mut doc = FurnitureDocument::new(proj);
-                        doc.viewport_ctrl.cam_3d.z_order = self.z_order;
-                        doc.mark_saved(None);
-                        doc.load_project_textures(ctx, None, self.language);
-                        self.documents.push(doc);
-                        self.active_doc_idx = self.documents.len() - 1;
-                        self.active_tab = AppTab::Designer4View;
-                        ctx.request_repaint();
-                        continue;
+                    let mut doc = FurnitureDocument::new(proj);
+                    doc.viewport_ctrl.cam_3d.z_order = self.z_order;
+                    doc.mark_saved(None);
+                    doc.load_project_textures(ctx, None, self.language);
+                    if self.viewer_mode {
+                        doc.viewport_ctrl.fit_all_to_window(&doc.project);
+                        self.documents.clear();
+                        self.viewer_error = None;
+                    }
+                    self.documents.push(doc);
+                    self.active_doc_idx = self.documents.len() - 1;
+                    self.active_tab = AppTab::Designer4View;
+                    ctx.request_repaint();
+                    continue;
                     }
                 }
             }
@@ -1874,6 +2151,11 @@ impl eframe::App for QuadFurnApp {
                     }
                 }
             }
+        }
+
+        if self.viewer_mode {
+            self.render_viewer_mode(ui);
+            return;
         }
 
         // Automated window screenshot via pending_screenshot callback
@@ -3869,6 +4151,8 @@ fn main() -> eframe::Result<()> {
                     app.batch_screenshots_dir = Some(dir);
                 } else if arg == "--tools-two-columns" {
                     app.tools_two_columns = true;
+                } else if arg == "--viewer" {
+                    app.viewer_mode = true;
                 } else if arg == "--screenshot" {
                     if let Some(target) = iter.next() {
                         app.screenshot_target = Some(std::path::PathBuf::from(target));
