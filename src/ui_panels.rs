@@ -2458,6 +2458,7 @@ fn draw_interactive_edge_diagram(
 pub fn ui_materials_manager_tab(
     ui: &mut egui::Ui,
     project: &mut Project,
+    hardware_catalog: &mut crate::hardware::HardwareCatalog,
     active_material_id: &mut MaterialId,
     loaded_textures: &mut HashMap<MaterialId, TextureHandle>,
     texture_warnings: &mut HashMap<MaterialId, String>,
@@ -2467,9 +2468,17 @@ pub fn ui_materials_manager_tab(
     lang: AppLanguage,
 ) {
     let mm_suffix = lang.t(" mm");
-    ui.heading(lang.t("Sheet Materials & Edge Banding Catalog"));
+    ui.heading(lang.t("hw.materials_tab_heading"));
     ui.separator();
 
+    let pending_del_hw_id = ui.make_persistent_id("pending_delete_hw_catalog_item");
+    let pending_reset_hw_id = ui.make_persistent_id("pending_reset_hw_catalog");
+    let new_cat_buf_id = ui.make_persistent_id("new_hw_category_buf");
+
+    egui::ScrollArea::both()
+        .id_salt("materials_manager_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
     ui.label(RichText::new(lang.t("Project sheet materials (all dimensions in millimeters):")).strong());
     ui.add_space(2.0);
 
@@ -2814,6 +2823,406 @@ pub fn ui_materials_manager_tab(
             }
         });
 
+    // --- Section 3: Persistent Global Hardware Catalog ---
+    ui.add_space(18.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new(lang.t("hw.catalog_section_title")).strong());
+    let cat_path_str = crate::hardware::HardwareCatalog::catalog_file_path()
+        .display()
+        .to_string();
+    ui.label(
+        RichText::new(format!("{}  ({})", lang.t("hw.catalog_subtitle"), cat_path_str))
+            .small()
+            .color(Color32::GRAY),
+    );
+    ui.add_space(4.0);
+
+    let mut catalog_changed = false;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(lang.t("hw.catalog_add_btn")).clicked() {
+            let id = hardware_catalog.alloc_id();
+            hardware_catalog.items.push(crate::hardware::HardwareCatalogItem {
+                id,
+                name: lang.t("hw.custom_default_name").to_string(),
+                category: crate::hardware::HardwareCategory::Accessories,
+                custom_category: String::new(),
+                unit: lang.t("hw.unit_pcs").to_string(),
+                unit_price: 0.0,
+                sku: String::new(),
+                supplier_url: String::new(),
+                role: String::new(),
+            });
+            catalog_changed = true;
+        }
+
+        // Editable custom categories manager popup
+        ui.menu_button(lang.t("hw.categories_btn"), |ui| {
+            ui.set_width(270.0);
+            let mut new_cat_name: String = ui
+                .ctx()
+                .data(|d| d.get_temp::<String>(new_cat_buf_id))
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                let resp = ui.add_sized(
+                    [165.0, 22.0],
+                    egui::TextEdit::singleline(&mut new_cat_name)
+                        .hint_text(lang.t("hw.category_name_hint")),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (enter || ui.button(lang.t("hw.add_category_btn")).clicked())
+                    && !new_cat_name.trim().is_empty()
+                {
+                    hardware_catalog.ensure_custom_category(&new_cat_name);
+                    new_cat_name.clear();
+                    catalog_changed = true;
+                }
+            });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(new_cat_buf_id, new_cat_name));
+
+            if !hardware_catalog.custom_categories.is_empty() {
+                ui.separator();
+                let mut del_cidx: Option<usize> = None;
+                let mut renamed: Option<(String, String)> = None;
+                for (cidx, cname) in hardware_catalog.custom_categories.iter_mut().enumerate() {
+                    let old_name = cname.clone();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([215.0, 22.0], egui::TextEdit::singleline(cname))
+                            .changed()
+                        {
+                            renamed = Some((old_name, cname.clone()));
+                            catalog_changed = true;
+                        }
+                        if ui.small_button("✖").clicked() {
+                            del_cidx = Some(cidx);
+                        }
+                    });
+                }
+                if let Some((old_n, new_n)) = renamed {
+                    for it in &mut hardware_catalog.items {
+                        if it.custom_category == old_n {
+                            it.custom_category = new_n.clone();
+                        }
+                    }
+                }
+                if let Some(cidx) = del_cidx {
+                    let removed = hardware_catalog.custom_categories.remove(cidx);
+                    for it in &mut hardware_catalog.items {
+                        if it.custom_category == removed {
+                            it.custom_category.clear();
+                        }
+                    }
+                    catalog_changed = true;
+                }
+            }
+        });
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button(lang.t("hw.catalog_export_btn")).clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name("quadfurn_hardware_catalog.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+            {
+                if let Ok(json) = serde_json::to_string_pretty(hardware_catalog) {
+                    match std::fs::write(&path, json) {
+                        Ok(()) => {
+                            *status_msg = format!(
+                                "{}: {}",
+                                lang.t("hw.catalog_saved_msg"),
+                                path.display()
+                            );
+                        }
+                        Err(e) => *status_msg = e.to_string(),
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        if ui.button(lang.t("hw.catalog_export_btn")).clicked() {
+            if let Ok(json) = serde_json::to_string_pretty(hardware_catalog) {
+                crate::web::download_file(
+                    "quadfurn_hardware_catalog.json",
+                    "application/json",
+                    json.as_bytes(),
+                );
+                *status_msg = lang.t("hw.catalog_saved_msg").to_string();
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button(lang.t("hw.catalog_import_btn")).clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            {
+                match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|txt| {
+                        serde_json::from_str::<crate::hardware::HardwareCatalog>(&txt)
+                            .map_err(|e| e.to_string())
+                    }) {
+                    Ok(loaded) => {
+                        *hardware_catalog = loaded;
+                        catalog_changed = true;
+                        *status_msg = format!(
+                            "{}: {}",
+                            lang.t("hw.catalog_loaded_msg"),
+                            path.display()
+                        );
+                    }
+                    Err(e) => *status_msg = e,
+                }
+            }
+        }
+
+        if ui.button(lang.t("hw.catalog_reset_btn")).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(pending_reset_hw_id, true));
+        }
+    });
+
+    ui.add_space(4.0);
+    let custom_cats_snapshot = hardware_catalog.custom_categories.clone();
+    egui::Grid::new("global_hardware_catalog_grid")
+        .striped(true)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new(lang.t("hw.col_category")).strong());
+            ui.label(RichText::new(lang.t("hw.col_name")).strong());
+            ui.label(RichText::new(lang.t("hw.col_sku")).strong());
+            ui.label(RichText::new(lang.t("hw.col_unit")).strong());
+            ui.label(RichText::new(lang.t("hw.col_unit_price")).strong());
+            ui.label(RichText::new(lang.t("hw.col_url")).strong());
+            ui.label(RichText::new(lang.t("Actions")).strong());
+            ui.end_row();
+
+            for item in &mut hardware_catalog.items {
+                let prev_cat = item.category;
+                let prev_custom = item.custom_category.clone();
+                let cur_cat_lbl = item.display_category(lang);
+                egui::ComboBox::from_id_salt(format!("gcat_cat_{}", item.id))
+                    .selected_text(cur_cat_lbl)
+                    .width(145.0)
+                    .show_ui(ui, |ui| {
+                        for cat in crate::hardware::HardwareCategory::ALL {
+                            let is_sel = item.custom_category.is_empty() && item.category == cat;
+                            if ui.selectable_label(is_sel, lang.t(cat.i18n_key())).clicked() {
+                                item.category = cat;
+                                item.custom_category.clear();
+                            }
+                        }
+                        if !custom_cats_snapshot.is_empty() {
+                            ui.separator();
+                            for cc in &custom_cats_snapshot {
+                                let is_sel = item.custom_category == *cc;
+                                if ui.selectable_label(is_sel, cc).clicked() {
+                                    item.category = crate::hardware::HardwareCategory::Accessories;
+                                    item.custom_category = cc.clone();
+                                }
+                            }
+                        }
+                    });
+                if item.category != prev_cat || item.custom_category != prev_custom {
+                    catalog_changed = true;
+                }
+
+                if ui
+                    .add_sized([320.0, 22.0], egui::TextEdit::singleline(&mut item.name))
+                    .changed()
+                {
+                    catalog_changed = true;
+                }
+                if ui
+                    .add_sized(
+                        [120.0, 22.0],
+                        egui::TextEdit::singleline(&mut item.sku).hint_text("SKU"),
+                    )
+                    .changed()
+                {
+                    catalog_changed = true;
+                }
+                if ui
+                    .add_sized([72.0, 22.0], egui::TextEdit::singleline(&mut item.unit))
+                    .changed()
+                {
+                    catalog_changed = true;
+                }
+                if ui
+                    .add_sized(
+                        [90.0, 22.0],
+                        math_drag_value_f64(&mut item.unit_price)
+                            .speed(1.0)
+                            .range(0.0..=1_000_000.0)
+                            .fixed_decimals(2),
+                    )
+                    .changed()
+                {
+                    catalog_changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui
+                        .add_sized(
+                            [200.0, 22.0],
+                            egui::TextEdit::singleline(&mut item.supplier_url)
+                                .hint_text("https://..."),
+                        )
+                        .changed()
+                    {
+                        catalog_changed = true;
+                    }
+                    let url_trimmed = item.supplier_url.trim();
+                    let has_valid_url = url_trimmed.starts_with("http://")
+                        || url_trimmed.starts_with("https://");
+                    if ui
+                        .add_enabled(has_valid_url, egui::Button::new("🌐").small())
+                        .on_hover_text(lang.t("hw.open_url_tip"))
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url_trimmed));
+                    }
+                });
+                if ui.small_button("✖").clicked() {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(pending_del_hw_id, Some(item.id)));
+                }
+                ui.end_row();
+            }
+        });
+
+    if catalog_changed {
+        let _ = hardware_catalog.save();
+    }
+    ui.add_space(16.0);
+    });
+
+    // Modal confirmation dialog for deleting a hardware catalog item
+    let pending_del_hw: Option<u64> = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<u64>>(pending_del_hw_id))
+        .flatten();
+    if let Some(del_hw_id) = pending_del_hw {
+        let hw_name = hardware_catalog
+            .items
+            .iter()
+            .find(|i| i.id == del_hw_id)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        let mut confirm = false;
+        let mut close = false;
+        egui::Window::new(lang.t("hw.delete_confirm_title"))
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().viewport_rect().center())
+            .show(ui.ctx(), |ui| {
+                ui.set_width(380.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(lang.tf("hw.delete_confirm_q", &[&hw_name]))
+                            .strong()
+                            .size(14.5),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        let pad = (ui.available_width() - 250.0).max(0.0) * 0.5;
+                        ui.add_space(pad);
+                        if ui
+                            .add_sized(
+                                [150.0, 28.0],
+                                egui::Button::new(
+                                    RichText::new(lang.t("✔ Yes, delete"))
+                                        .strong()
+                                        .color(Color32::from_rgb(250, 90, 90)),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        if ui
+                            .add_sized([90.0, 28.0], egui::Button::new(lang.t("Cancel")))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                });
+            });
+        if confirm {
+            hardware_catalog.items.retain(|i| i.id != del_hw_id);
+            let _ = hardware_catalog.save();
+        }
+        if close {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(pending_del_hw_id, None::<u64>));
+        }
+    }
+
+    // Modal confirmation dialog for resetting the hardware catalog to defaults
+    let pending_reset_hw: bool = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(pending_reset_hw_id))
+        .unwrap_or(false);
+    if pending_reset_hw {
+        let mut confirm = false;
+        let mut close = false;
+        egui::Window::new(lang.t("hw.reset_confirm_title"))
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().viewport_rect().center())
+            .show(ui.ctx(), |ui| {
+                ui.set_width(380.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(lang.t("hw.reset_confirm_q")).strong().size(14.0));
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        let pad = (ui.available_width() - 250.0).max(0.0) * 0.5;
+                        ui.add_space(pad);
+                        if ui
+                            .add_sized(
+                                [150.0, 28.0],
+                                egui::Button::new(
+                                    RichText::new(lang.t("hw.catalog_reset_btn"))
+                                        .strong()
+                                        .color(Color32::from_rgb(250, 150, 80)),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        if ui
+                            .add_sized([90.0, 28.0], egui::Button::new(lang.t("Cancel")))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                });
+            });
+        if confirm {
+            *hardware_catalog = crate::hardware::HardwareCatalog::default_localized(lang);
+            let _ = hardware_catalog.save();
+        }
+        if close {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(pending_reset_hw_id, false));
+        }
+    }
+
     // Modal confirmation dialog for edge banding deletion
     if let Some(del_edge_id) = *pending_delete_edge {
         let edge_name = project
@@ -3106,6 +3515,7 @@ fn cached_cutting_report(
 pub fn ui_specification_tab(
     ui: &mut egui::Ui,
     project: &mut Project,
+    hardware_catalog: &crate::hardware::HardwareCatalog,
     status_msg: &mut String,
     lang: AppLanguage,
     mut on_before_mutate: impl FnMut(&Project),
@@ -3307,33 +3717,40 @@ pub fn ui_specification_tab(
                     .clicked()
                 {
                     on_before_mutate(project);
-                    let n = crate::hardware::auto_estimate_hardware(project, lang);
+                    let n = crate::hardware::auto_estimate_hardware(project, hardware_catalog, lang);
                     let n_str = n.to_string();
                     *status_msg = lang.tf("hw.auto_estimated_status", &[&n_str]);
                 }
 
                 ui.menu_button(lang.t("hw.add_from_catalog"), |ui| {
-                    for preset in crate::hardware::HARDWARE_CATALOG_PRESETS {
-                        let cat_lbl = lang.t(preset.category.i18n_key());
-                        let item_name = lang.t(preset.name_key);
-                        if ui
-                            .button(format!("[{}] {}", cat_lbl, item_name))
-                            .clicked()
-                        {
-                            on_before_mutate(project);
-                            let id = project.alloc_id();
-                            project.hardware_items.push(crate::hardware::HardwareItem {
-                                id,
-                                name: item_name.to_string(),
-                                category: preset.category,
-                                quantity: preset.default_qty,
-                                unit: lang.t(preset.unit_key).to_string(),
-                                unit_price: 0.0,
-                                auto_generated: false,
-                            });
-                            ui.close();
-                        }
-                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            for ci in &hardware_catalog.items {
+                                let cat_lbl = ci.display_category(lang);
+                                let price_suffix = if ci.unit_price > 0.0 {
+                                    format!(" — {:.2}", ci.unit_price)
+                                } else {
+                                    String::new()
+                                };
+                                let label = format!("[{}] {}{}", cat_lbl, ci.name, price_suffix);
+                                if ui.button(label).clicked() {
+                                    on_before_mutate(project);
+                                    let id = project.alloc_id();
+                                    project.hardware_items.push(crate::hardware::HardwareItem {
+                                        id,
+                                        name: ci.name.clone(),
+                                        category: ci.category,
+                                        custom_category: ci.custom_category.clone(),
+                                        quantity: 1,
+                                        unit: ci.unit.clone(),
+                                        unit_price: ci.unit_price,
+                                        auto_generated: false,
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
                     ui.separator();
                     if ui.button(lang.t("hw.add_custom")).clicked() {
                         on_before_mutate(project);
@@ -3342,6 +3759,7 @@ pub fn ui_specification_tab(
                             id,
                             name: lang.t("hw.custom_default_name").to_string(),
                             category: crate::hardware::HardwareCategory::Accessories,
+                            custom_category: String::new(),
                             quantity: 1,
                             unit: lang.t("hw.unit_pcs").to_string(),
                             unit_price: 0.0,
@@ -3377,20 +3795,37 @@ pub fn ui_specification_tab(
 
                         for (idx, item) in project.hardware_items.iter_mut().enumerate() {
                             ui.label(format!("{}", idx + 1));
+                            let cur_lbl = item.display_category(lang);
                             egui::ComboBox::from_id_salt(format!("hw_cat_{}", item.id))
-                                .selected_text(lang.t(item.category.i18n_key()))
-                                .width(130.0)
+                                .selected_text(cur_lbl)
+                                .width(145.0)
                                 .show_ui(ui, |ui| {
                                     for cat in crate::hardware::HardwareCategory::ALL {
-                                        ui.selectable_value(
-                                            &mut item.category,
-                                            cat,
-                                            lang.t(cat.i18n_key()),
-                                        );
+                                        let is_sel =
+                                            item.custom_category.is_empty() && item.category == cat;
+                                        if ui
+                                            .selectable_label(is_sel, lang.t(cat.i18n_key()))
+                                            .clicked()
+                                        {
+                                            item.category = cat;
+                                            item.custom_category.clear();
+                                        }
+                                    }
+                                    if !hardware_catalog.custom_categories.is_empty() {
+                                        ui.separator();
+                                        for cc in &hardware_catalog.custom_categories {
+                                            let is_sel = item.custom_category == *cc;
+                                            if ui.selectable_label(is_sel, cc).clicked() {
+                                                item.category =
+                                                    crate::hardware::HardwareCategory::Accessories;
+                                                item.custom_category = cc.clone();
+                                            }
+                                        }
                                     }
                                 });
-                            ui.add(
-                                egui::TextEdit::singleline(&mut item.name).desired_width(230.0),
+                            ui.add_sized(
+                                [300.0, 22.0],
+                                egui::TextEdit::singleline(&mut item.name),
                             );
                             let mut qty_i = item.quantity;
                             if ui
@@ -3400,8 +3835,9 @@ pub fn ui_specification_tab(
                                 item.quantity = qty_i;
                                 item.auto_generated = false;
                             }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut item.unit).desired_width(52.0),
+                            ui.add_sized(
+                                [72.0, 22.0],
+                                egui::TextEdit::singleline(&mut item.unit),
                             );
                             ui.add(
                                 egui::DragValue::new(&mut item.unit_price)
@@ -3435,7 +3871,7 @@ pub fn ui_specification_tab(
             ui.add_space(4.0);
 
             ui.horizontal_top(|ui| {
-                // Left column: work & markup rates
+                // Left column: order-specific adjustments (material/hardware prices live in Materials tab; cutting/edge rates live in Cutting tab)
                 egui::Frame::NONE
                     .fill(if is_dark {
                         Color32::from_rgb(26, 32, 42)
@@ -3445,43 +3881,13 @@ pub fn ui_specification_tab(
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(lang.t("hw.rates_heading")).strong());
+                        ui.set_max_width(300.0);
+                        ui.label(RichText::new(lang.t("hw.order_adjustments_heading")).strong());
                         ui.add_space(4.0);
                         egui::Grid::new("order_cost_rates_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label(lang.t("hw.rate_cut_per_m"));
-                                ui.add(
-                                    egui::DragValue::new(&mut project.cutting_settings.cut_price_per_m)
-                                        .speed(1.0)
-                                        .range(0.0..=100_000.0)
-                                        .fixed_decimals(2),
-                                );
-                                ui.end_row();
-
-                                ui.label(lang.t("hw.rate_edge_work_per_m"));
-                                ui.add(
-                                    egui::DragValue::new(
-                                        &mut project.cost_settings.edge_banding_work_per_m,
-                                    )
-                                    .speed(1.0)
-                                    .range(0.0..=100_000.0)
-                                    .fixed_decimals(2),
-                                );
-                                ui.end_row();
-
-                                ui.label(lang.t("hw.rate_drill_per_hole"));
-                                ui.add(
-                                    egui::DragValue::new(
-                                        &mut project.cost_settings.drilling_price_per_hole,
-                                    )
-                                    .speed(1.0)
-                                    .range(0.0..=100_000.0)
-                                    .fixed_decimals(2),
-                                );
-                                ui.end_row();
-
                                 ui.label(lang.t("hw.rate_extra_work"));
                                 ui.add(
                                     egui::DragValue::new(&mut project.cost_settings.extra_work_cost)
@@ -3501,6 +3907,12 @@ pub fn ui_specification_tab(
                                 );
                                 ui.end_row();
                             });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(lang.t("hw.pricing_where_hint"))
+                                .small()
+                                .color(Color32::GRAY),
+                        );
                     });
 
                 ui.add_space(12.0);
@@ -3555,6 +3967,14 @@ pub fn ui_specification_tab(
                                     cost.drilling_holes_count
                                 ));
                                 ui.label(format!("{:.2}", cost.drilling_work_cost));
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new(lang.t("hw.cost_shop_works_total")).strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.2}", cost.shop_works_total)).strong(),
+                                );
                                 ui.end_row();
 
                                 ui.label(lang.t("hw.cost_hardware"));
@@ -3962,8 +4382,8 @@ pub fn ui_cutting_layout_tab(
 
         ui.add_space(3.0);
 
-        // Top Toolbar: Row 2 (Algorithm & Cut Cost)
-        ui.horizontal(|ui| {
+        // Top Toolbar: Row 2 (Algorithm & Workshop Cutting/Edge/Drilling Rates)
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
 
             ui.label(RichText::new(lang.t("cutting.algo_label")).strong());
@@ -3984,7 +4404,26 @@ pub fn ui_cutting_layout_tab(
             ui.add(
                 math_drag_value_f64(&mut project.cutting_settings.cut_price_per_m)
                     .speed(1.0)
-                    .range(0.0..=100_000.0),
+                    .range(0.0..=100_000.0)
+                    .fixed_decimals(2),
+            );
+
+            ui.separator();
+            ui.label(RichText::new(lang.t("hw.rate_edge_work_per_m")).strong());
+            ui.add(
+                math_drag_value_f64(&mut project.cost_settings.edge_banding_work_per_m)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0)
+                    .fixed_decimals(2),
+            );
+
+            ui.separator();
+            ui.label(RichText::new(lang.t("hw.rate_drill_per_hole")).strong());
+            ui.add(
+                math_drag_value_f64(&mut project.cost_settings.drilling_price_per_hole)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0)
+                    .fixed_decimals(2),
             );
         });
 
@@ -4055,6 +4494,25 @@ pub fn ui_cutting_layout_tab(
                 ui.separator();
                 let edge_tot_txt = format!("{}: {:.2} {}", ename, meters, d.unit_mp);
                 ui.colored_label(Color32::from_rgb(rgb[0], rgb[1], rgb[2]), edge_tot_txt);
+            }
+
+            let shop_cost = crate::hardware::compute_order_cost(project, &report);
+            if shop_cost.shop_works_total > 0.0 {
+                ui.separator();
+                let shop_col = if is_dark {
+                    Color32::from_rgb(100, 235, 145)
+                } else {
+                    Color32::from_rgb(20, 130, 60)
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "💰 {}: {:.2}",
+                        lang.t("hw.cost_shop_works_total"),
+                        shop_cost.shop_works_total
+                    ))
+                    .strong()
+                    .color(shop_col),
+                );
             }
         });
 

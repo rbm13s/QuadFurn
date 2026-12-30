@@ -98,7 +98,7 @@ pub fn generate_csv_string_i18n(project: &Project, lang: AppLanguage) -> String 
             out.push_str(&format!(
                 "{};\"{}\";\"{}\";{};\"{}\";{:.2};{:.2}\r\n",
                 i + 1,
-                lang.t(item.category.i18n_key()).replace('"', "\"\""),
+                item.display_category(lang).replace('"', "\"\""),
                 item.name.replace('"', "\"\""),
                 item.quantity,
                 item.unit.replace('"', "\"\""),
@@ -2010,7 +2010,7 @@ fn render_hardware_and_cost_pages(
             }
             let cells = [
                 format!("{}", idx + 1),
-                lang.t(item.category.i18n_key()).to_string(),
+                item.display_category(lang),
                 item.name.clone(),
                 format!("{}", item.quantity),
                 item.unit.clone(),

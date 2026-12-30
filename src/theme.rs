@@ -150,6 +150,141 @@ impl ThemeChoice {
     pub fn apply(self, ctx: &egui::Context) {
         apply_app_theme(ctx, self);
     }
+
+    /// Returns the miniature 2×2 color palette swatch representing this theme in the switcher menu.
+    pub fn palette_preview(self) -> ThemePalettePreview {
+        match self {
+            Self::Dark => ThemePalettePreview {
+                bg: Color32::from_rgb(27, 27, 27),
+                border: Color32::from_rgb(90, 90, 90),
+                dots: [
+                    Color32::from_rgb(0, 122, 184),
+                    Color32::from_rgb(72, 168, 220),
+                    Color32::from_rgb(82, 86, 94),
+                    Color32::from_rgb(232, 234, 238),
+                ],
+            },
+            Self::Light => ThemePalettePreview {
+                bg: Color32::from_rgb(246, 247, 249),
+                border: Color32::from_rgb(165, 170, 180),
+                dots: [
+                    Color32::from_rgb(59, 114, 214),
+                    Color32::from_rgb(112, 152, 228),
+                    Color32::from_rgb(180, 186, 198),
+                    Color32::from_rgb(28, 32, 40),
+                ],
+            },
+            Self::System => ThemePalettePreview {
+                bg: Color32::from_rgb(34, 40, 52),
+                border: Color32::from_rgb(100, 116, 139),
+                dots: [
+                    Color32::from_rgb(79, 131, 230),
+                    Color32::from_rgb(124, 184, 247),
+                    Color32::from_rgb(108, 118, 134),
+                    Color32::from_rgb(229, 233, 240),
+                ],
+            },
+            other => {
+                if let Some(spec) = theme_spec(other) {
+                    ThemePalettePreview {
+                        bg: spec.panel_bg,
+                        border: spec.border,
+                        dots: [
+                            spec.accent,
+                            spec.widget_active_bg,
+                            spec.widget_hovered_bg,
+                            spec.text_bright,
+                        ],
+                    }
+                } else {
+                    Self::Dark.palette_preview()
+                }
+            }
+        }
+    }
+}
+
+/// Visual preview colors for a theme's 16×16 2×2 palette badge.
+#[derive(Clone, Copy, Debug)]
+pub struct ThemePalettePreview {
+    pub bg: Color32,
+    pub border: Color32,
+    /// 2×2 dots: [top-left, top-right, bottom-left, bottom-right]
+    pub dots: [Color32; 4],
+}
+
+/// Renders a selectable theme menu row with a crisp 16×16 rounded 2×2 color palette icon.
+pub fn theme_choice_row(
+    ui: &mut egui::Ui,
+    choice: ThemeChoice,
+    selected: bool,
+    label: &str,
+    row_width: f32,
+) -> egui::Response {
+    // Strip leading monitor emoji from System theme label since we draw the palette badge instead
+    let clean_label = label
+        .trim_start_matches("🖥 ")
+        .trim_start_matches("🖥")
+        .trim_start();
+    let desired_h = 24.0;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(row_width.max(150.0), desired_h), egui::Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        if selected {
+            ui.painter().rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 4.0, visuals.widgets.hovered.bg_fill);
+        }
+
+        // 16×16 palette badge on the left
+        let pal = choice.palette_preview();
+        let icon_sz = 16.0;
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + 5.0, rect.center().y - icon_sz * 0.5),
+            egui::vec2(icon_sz, icon_sz),
+        );
+        ui.painter().rect_filled(icon_rect, 4.0, pal.bg);
+        ui.painter().rect_stroke(
+            icon_rect,
+            4.0,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+
+        let c = icon_rect.center();
+        let off = 3.2;
+        let r = 2.15;
+        let centers = [
+            egui::pos2(c.x - off, c.y - off),
+            egui::pos2(c.x + off, c.y - off),
+            egui::pos2(c.x - off, c.y + off),
+            egui::pos2(c.x + off, c.y + off),
+        ];
+        for (pt, col) in centers.into_iter().zip(pal.dots) {
+            ui.painter().circle_filled(pt, r, col);
+        }
+
+        // Theme label text
+        let text_col = if selected {
+            visuals.selection.stroke.color
+        } else if resp.hovered() {
+            visuals.widgets.hovered.text_color()
+        } else {
+            visuals.text_color()
+        };
+        ui.painter().text(
+            egui::pos2(icon_rect.max.x + 8.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            clean_label,
+            egui::FontId::proportional(13.0),
+            text_col,
+        );
+    }
+
+    resp
 }
 
 struct ThemeSpec {
@@ -246,6 +381,17 @@ pub fn apply_app_theme(ctx: &egui::Context, choice: ThemeChoice) {
         _ => {}
     }
 
+    if let Some(spec) = theme_spec(choice) {
+        ctx.set_theme(if spec.dark_mode {
+            egui::ThemePreference::Dark
+        } else {
+            egui::ThemePreference::Light
+        });
+        ctx.set_visuals(build_visuals(&spec));
+    }
+}
+
+fn theme_spec(choice: ThemeChoice) -> Option<ThemeSpec> {
     let spec = match choice {
         ThemeChoice::NordFrost => ThemeSpec {
             dark_mode: true,
@@ -607,13 +753,7 @@ pub fn apply_app_theme(ctx: &egui::Context, choice: ThemeChoice) {
             border: Color32::from_rgb(188, 188, 188),
             rounding: 3.0,
         },
-        _ => unreachable!(),
+        _ => return None,
     };
-
-    ctx.set_theme(if spec.dark_mode {
-        egui::ThemePreference::Dark
-    } else {
-        egui::ThemePreference::Light
-    });
-    ctx.set_visuals(build_visuals(&spec));
+    Some(spec)
 }

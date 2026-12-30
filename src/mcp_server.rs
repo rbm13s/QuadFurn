@@ -108,6 +108,9 @@ pub trait McpHost {
     fn active_project_mut_with_undo(&mut self) -> Option<&mut Project>;
     fn undo_active(&mut self) -> bool;
     fn active_language(&self) -> AppLanguage;
+    fn hardware_catalog(&self) -> &crate::hardware::HardwareCatalog;
+    fn hardware_catalog_mut(&mut self) -> &mut crate::hardware::HardwareCatalog;
+    fn save_hardware_catalog(&self) -> Result<(), String>;
     fn fit_active_viewports(&mut self);
     fn select_parts_in_active(&mut self, part_ids: &[PartId], fit_view: bool);
     fn apply_material_texture_bytes(
@@ -887,6 +890,84 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     "hide_facades": { "type": "boolean", "default": false }
                 }
             }
+        }),
+        json!({
+            "name": "list_hardware_catalog",
+            "description": "List all items in the user's persistent global Hardware Catalog (hardware_catalog.json) with IDs, categories, SKUs, units, unit prices, supplier URLs, and auto-estimation roles.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "upsert_hardware_catalog",
+            "description": "Create or update one or many items in the user's persistent global Hardware Catalog (e.g., after scanning a furniture hardware supplier website). Matches existing items by id, sku, or name and saves hardware_catalog.json automatically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "description": "Batch list of hardware catalog items to upsert.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "integer" },
+                                "name": { "type": "string" },
+                                "category": { "type": "string", "description": "Built-in category (hinges, slides, fasteners, handles, supports, accessories) OR any custom category name (automatically created)." },
+                                "unit": { "type": "string", "default": "pcs" },
+                                "unit_price": { "type": "number" },
+                                "sku": { "type": "string" },
+                                "supplier_url": { "type": "string" },
+                                "role": { "type": "string", "description": "Optional auto-estimation role: hinge_overlay, hinge_inset, slide_ball, slide_undermount, confirmat, minifix, shelf_pin, leg_100, handle, rail" }
+                            },
+                            "required": ["name"]
+                        }
+                    },
+                    "id": { "type": "integer" },
+                    "name": { "type": "string" },
+                    "category": { "type": "string" },
+                    "unit": { "type": "string" },
+                    "unit_price": { "type": "number" },
+                    "sku": { "type": "string" },
+                    "supplier_url": { "type": "string" },
+                    "role": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "delete_hardware_catalog_item",
+            "description": "Delete an item from the persistent global Hardware Catalog by id or sku.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "sku": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "list_project_hardware",
+            "description": "List hardware items attached to the active project plus current order cost settings and computed order cost breakdown.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "upsert_project_hardware",
+            "description": "Add or update hardware items in the active project BOM (optionally pulling name/unit/price from the global Hardware Catalog by catalog_id or sku).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "description": "Existing project hardware item ID to update (omit to add)." },
+                    "catalog_id": { "type": "integer", "description": "Optional ID from list_hardware_catalog to inherit name/category/unit/unit_price." },
+                    "sku": { "type": "string", "description": "Optional SKU from list_hardware_catalog." },
+                    "name": { "type": "string" },
+                    "category": { "type": "string" },
+                    "quantity": { "type": "integer", "default": 1 },
+                    "unit": { "type": "string" },
+                    "unit_price": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "auto_estimate_project_hardware",
+            "description": "Automatically estimate hinges, drawer slides, handles, shelf pins, confirmats, and cabinet legs from the active 3D model using prices from the global Hardware Catalog, and return the full order cost breakdown.",
+            "inputSchema": { "type": "object", "properties": {} }
         }),
     ]
 }
@@ -1718,7 +1799,11 @@ pub fn execute_mcp_tool(host: &mut impl McpHost, name: &str, args: &Value) -> Mc
             let has_mutations = args.get("algorithm").is_some()
                 || args.get("kerf_mm").is_some()
                 || args.get("trim_mm").is_some()
-                || args.get("cut_price_per_m").is_some();
+                || args.get("cut_price_per_m").is_some()
+                || args.get("edge_banding_work_per_m").is_some()
+                || args.get("drilling_price_per_hole").is_some()
+                || args.get("extra_work_cost").is_some()
+                || args.get("markup_percent").is_some();
             if has_mutations {
                 let Some(proj) = host.active_project_mut_with_undo() else {
                     return McpToolReply::err("No active project tab.");
@@ -1743,6 +1828,18 @@ pub fn execute_mcp_tool(host: &mut impl McpHost, name: &str, args: &Value) -> Mc
                 }
                 if let Some(p) = args.get("cut_price_per_m").and_then(|v| v.as_f64()) {
                     proj.cutting_settings.cut_price_per_m = p.max(0.0);
+                }
+                if let Some(p) = args.get("edge_banding_work_per_m").and_then(|v| v.as_f64()) {
+                    proj.cost_settings.edge_banding_work_per_m = p.max(0.0);
+                }
+                if let Some(p) = args.get("drilling_price_per_hole").and_then(|v| v.as_f64()) {
+                    proj.cost_settings.drilling_price_per_hole = p.max(0.0);
+                }
+                if let Some(p) = args.get("extra_work_cost").and_then(|v| v.as_f64()) {
+                    proj.cost_settings.extra_work_cost = p.max(0.0);
+                }
+                if let Some(p) = args.get("markup_percent").and_then(|v| v.as_f64()) {
+                    proj.cost_settings.markup_percent = p.clamp(0.0, 500.0);
                 }
             }
             let lang = host.active_language();
@@ -1865,6 +1962,315 @@ pub fn execute_mcp_tool(host: &mut impl McpHost, name: &str, args: &Value) -> Mc
                 ),
                 Err(e) => McpToolReply::err(e),
             }
+        }
+
+        "list_hardware_catalog" => {
+            let cat = host.hardware_catalog();
+            let items: Vec<Value> = cat
+                .items
+                .iter()
+                .map(|i| {
+                    let cat_name = if !i.custom_category.trim().is_empty() {
+                        i.custom_category.as_str()
+                    } else {
+                        i.category.as_str()
+                    };
+                    json!({
+                        "id": i.id,
+                        "name": i.name,
+                        "category": cat_name,
+                        "unit": i.unit,
+                        "unit_price": i.unit_price,
+                        "sku": i.sku,
+                        "supplier_url": i.supplier_url,
+                        "role": i.role
+                    })
+                })
+                .collect();
+            McpToolReply::ok_json(json!({
+                "catalog_file": crate::hardware::HardwareCatalog::catalog_file_path().display().to_string(),
+                "custom_categories": cat.custom_categories,
+                "count": items.len(),
+                "items": items
+            }))
+        }
+
+        "upsert_hardware_catalog" => {
+            let batch: Vec<Value> = if let Some(arr) = args.get("items").and_then(|v| v.as_array()) {
+                arr.clone()
+            } else {
+                vec![args.clone()]
+            };
+            if batch.is_empty() {
+                return McpToolReply::err("Provide at least one hardware item");
+            }
+            let cat = host.hardware_catalog_mut();
+            let mut results = Vec::new();
+            for entry in &batch {
+                let id = entry.get("id").and_then(|v| v.as_u64());
+                let name = entry
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if name.trim().is_empty() && id.is_none() {
+                    continue;
+                }
+                let category_str = entry
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("accessories");
+                let unit = entry
+                    .get("unit")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pcs")
+                    .to_string();
+                let unit_price = entry
+                    .get("unit_price")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let sku = entry
+                    .get("sku")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let supplier_url = entry
+                    .get("supplier_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let role = entry
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (item_id, created) = cat.upsert_item_with_category_str(
+                    id,
+                    name,
+                    category_str,
+                    unit,
+                    unit_price,
+                    sku,
+                    supplier_url,
+                    role,
+                );
+                results.push(json!({ "id": item_id, "created": created }));
+            }
+            let total_items = cat.items.len();
+            let save_err = host.save_hardware_catalog().err();
+            McpToolReply::ok_json(json!({
+                "upserted": results,
+                "total_catalog_items": total_items,
+                "saved_to_disk": save_err.is_none(),
+                "save_error": save_err
+            }))
+        }
+
+        "delete_hardware_catalog_item" => {
+            let id = args.get("id").and_then(|v| v.as_u64());
+            let sku = args.get("sku").and_then(|v| v.as_str()).map(|s| s.trim());
+            if id.is_none() && sku.unwrap_or("").is_empty() {
+                return McpToolReply::err("Provide 'id' or 'sku'");
+            }
+            let cat = host.hardware_catalog_mut();
+            let before = cat.items.len();
+            cat.items.retain(|i| {
+                let match_id = id.map(|x| i.id == x).unwrap_or(false);
+                let match_sku = sku
+                    .filter(|s| !s.is_empty())
+                    .map(|s| i.sku.eq_ignore_ascii_case(s))
+                    .unwrap_or(false);
+                !(match_id || match_sku)
+            });
+            let deleted = before.saturating_sub(cat.items.len());
+            let remaining = cat.items.len();
+            if deleted > 0 {
+                let _ = host.save_hardware_catalog();
+            }
+            McpToolReply::ok_json(json!({ "deleted": deleted, "remaining": remaining }))
+        }
+
+        "list_project_hardware" => {
+            let Some(proj) = host.active_project() else {
+                return McpToolReply::err("No active project tab.");
+            };
+            let report = compute_cutting_layout(proj);
+            let cost = crate::hardware::compute_order_cost(proj, &report);
+            let items: Vec<Value> = proj
+                .hardware_items
+                .iter()
+                .map(|h| {
+                    json!({
+                        "id": h.id,
+                        "name": h.name,
+                        "category": h.category.as_str(),
+                        "quantity": h.quantity,
+                        "unit": h.unit,
+                        "unit_price": h.unit_price,
+                        "total_price": h.total_price(),
+                        "auto_generated": h.auto_generated
+                    })
+                })
+                .collect();
+            McpToolReply::ok_json(json!({
+                "hardware_items": items,
+                "cost_settings": {
+                    "cut_price_per_m": proj.cutting_settings.cut_price_per_m,
+                    "edge_banding_work_per_m": proj.cost_settings.edge_banding_work_per_m,
+                    "drilling_price_per_hole": proj.cost_settings.drilling_price_per_hole,
+                    "extra_work_cost": proj.cost_settings.extra_work_cost,
+                    "markup_percent": proj.cost_settings.markup_percent
+                },
+                "order_cost": {
+                    "sheets_cost": cost.sheets_cost,
+                    "edge_material_cost": cost.edge_material_cost,
+                    "cutting_work_cost": cost.cutting_work_cost,
+                    "edge_work_cost": cost.edge_work_cost,
+                    "drilling_holes_count": cost.drilling_holes_count,
+                    "drilling_work_cost": cost.drilling_work_cost,
+                    "shop_works_total": cost.shop_works_total,
+                    "hardware_cost": cost.hardware_cost,
+                    "extra_work_cost": cost.extra_work_cost,
+                    "subtotal": cost.subtotal,
+                    "markup_amount": cost.markup_amount,
+                    "grand_total": cost.grand_total
+                }
+            }))
+        }
+
+        "upsert_project_hardware" => {
+            // Optional lookup from global catalog first (before mutable borrow of project)
+            let cat_match = args
+                .get("catalog_id")
+                .and_then(|v| v.as_u64())
+                .and_then(|cid| host.hardware_catalog().items.iter().find(|i| i.id == cid).cloned())
+                .or_else(|| {
+                    args.get("sku").and_then(|v| v.as_str()).and_then(|sku| {
+                        let s = sku.trim();
+                        if s.is_empty() {
+                            None
+                        } else {
+                            host.hardware_catalog()
+                                .items
+                                .iter()
+                                .find(|i| i.sku.eq_ignore_ascii_case(s))
+                                .cloned()
+                        }
+                    })
+                });
+
+            let Some(proj) = host.active_project_mut_with_undo() else {
+                return McpToolReply::err("No active project tab.");
+            };
+            let existing_id = args.get("id").and_then(|v| v.as_u64());
+            let qty = args.get("quantity").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+
+            if let Some(eid) = existing_id {
+                if let Some(item) = proj.hardware_items.iter_mut().find(|h| h.id == eid) {
+                    if let Some(n) = args.get("name").and_then(|v| v.as_str()) {
+                        item.name = n.to_string();
+                    }
+                    if let Some(c) = args.get("category").and_then(|v| v.as_str()) {
+                        item.category = crate::hardware::HardwareCategory::from_str_loose(c);
+                    }
+                    if args.get("quantity").is_some() {
+                        item.quantity = qty;
+                    }
+                    if let Some(u) = args.get("unit").and_then(|v| v.as_str()) {
+                        item.unit = u.to_string();
+                    }
+                    if let Some(p) = args.get("unit_price").and_then(|v| v.as_f64()) {
+                        item.unit_price = p.max(0.0);
+                    }
+                    item.auto_generated = false;
+                    return McpToolReply::ok_json(json!({ "id": eid, "updated": true }));
+                }
+                return McpToolReply::err(format!("Project hardware item {} not found", eid));
+            }
+
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| cat_match.as_ref().map(|c| c.name.clone()))
+                .unwrap_or_default();
+            if name.trim().is_empty() {
+                return McpToolReply::err("Provide 'name', 'catalog_id', or 'sku'");
+            }
+            let (category, custom_category) = if let Some(c_str) =
+                args.get("category").and_then(|v| v.as_str())
+            {
+                if let Some(known) = crate::hardware::HardwareCategory::parse_known(c_str) {
+                    (known, String::new())
+                } else {
+                    (
+                        crate::hardware::HardwareCategory::Accessories,
+                        c_str.trim().to_string(),
+                    )
+                }
+            } else if let Some(ref cm) = cat_match {
+                (cm.category, cm.custom_category.clone())
+            } else {
+                (crate::hardware::HardwareCategory::Accessories, String::new())
+            };
+            let unit = args
+                .get("unit")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| cat_match.as_ref().map(|c| c.unit.clone()))
+                .unwrap_or_else(|| "pcs".to_string());
+            let unit_price = args
+                .get("unit_price")
+                .and_then(|v| v.as_f64())
+                .or_else(|| cat_match.as_ref().map(|c| c.unit_price))
+                .unwrap_or(0.0)
+                .max(0.0);
+
+            let new_id = proj.alloc_id();
+            proj.hardware_items.push(crate::hardware::HardwareItem {
+                id: new_id,
+                name,
+                category,
+                custom_category,
+                quantity: qty,
+                unit,
+                unit_price,
+                auto_generated: false,
+            });
+            McpToolReply::ok_json(json!({ "id": new_id, "created": true }))
+        }
+
+        "auto_estimate_project_hardware" => {
+            let lang = host.active_language();
+            let catalog_clone = host.hardware_catalog().clone();
+            let Some(proj) = host.active_project_mut_with_undo() else {
+                return McpToolReply::err("No active project tab.");
+            };
+            let added = crate::hardware::auto_estimate_hardware(proj, &catalog_clone, lang);
+            let report = compute_cutting_layout(proj);
+            let cost = crate::hardware::compute_order_cost(proj, &report);
+            let items: Vec<Value> = proj
+                .hardware_items
+                .iter()
+                .map(|h| {
+                    json!({
+                        "id": h.id,
+                        "name": h.name,
+                        "category": h.category.as_str(),
+                        "quantity": h.quantity,
+                        "unit": h.unit,
+                        "unit_price": h.unit_price,
+                        "total_price": h.total_price()
+                    })
+                })
+                .collect();
+            McpToolReply::ok_json(json!({
+                "estimated_positions": added,
+                "hardware_items": items,
+                "hardware_cost": cost.hardware_cost,
+                "shop_works_total": cost.shop_works_total,
+                "grand_total": cost.grand_total
+            }))
         }
 
         _ => McpToolReply::err(format!("Unknown tool: {}", name)),
@@ -2203,6 +2609,7 @@ mod tests {
         tabs: Vec<Project>,
         active: usize,
         undo: Vec<Project>,
+        catalog: crate::hardware::HardwareCatalog,
     }
 
     impl TestHost {
@@ -2211,6 +2618,7 @@ mod tests {
                 tabs: vec![Project::new_empty("Test")],
                 active: 0,
                 undo: Vec::new(),
+                catalog: crate::hardware::HardwareCatalog::default_localized(AppLanguage::En),
             }
         }
     }
@@ -2277,6 +2685,15 @@ mod tests {
         }
         fn active_language(&self) -> AppLanguage {
             AppLanguage::En
+        }
+        fn hardware_catalog(&self) -> &crate::hardware::HardwareCatalog {
+            &self.catalog
+        }
+        fn hardware_catalog_mut(&mut self) -> &mut crate::hardware::HardwareCatalog {
+            &mut self.catalog
+        }
+        fn save_hardware_catalog(&self) -> Result<(), String> {
+            Ok(())
         }
         fn fit_active_viewports(&mut self) {}
         fn select_parts_in_active(&mut self, _part_ids: &[PartId], _fit_view: bool) {}
@@ -2361,5 +2778,26 @@ mod tests {
         assert_eq!(prev.content.len(), 2);
         assert_eq!(prev.content[1]["type"], "image");
         assert_eq!(prev.content[1]["mimeType"], "image/png");
+
+        // 5. MCP Hardware Catalog bulk upsert + auto_estimate_project_hardware
+        let up_cat = execute_mcp_tool(
+            &mut host,
+            "upsert_hardware_catalog",
+            &json!({
+                "items": [{
+                    "name": "Hettich Sensys 110°",
+                    "category": "hinges",
+                    "unit": "pcs",
+                    "unit_price": 420.0,
+                    "sku": "HET-8645i",
+                    "role": "hinge_overlay"
+                }]
+            }),
+        );
+        assert!(!up_cat.is_error);
+        let est = execute_mcp_tool(&mut host, "auto_estimate_project_hardware", &json!({}));
+        assert!(!est.is_error);
+        let est_val: Value = serde_json::from_str(est.content[0]["text"].as_str().unwrap()).unwrap();
+        assert!(est_val["hardware_cost"].as_f64().unwrap() >= 420.0 * 4.0);
     }
 }

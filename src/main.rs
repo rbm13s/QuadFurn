@@ -531,6 +531,8 @@ pub struct QuadFurnApp {
     pub show_about_modal: bool,
     /// State for the beginner-friendly 4-tab Assembly Wizard modal
     pub wizard_ui: wizard_ui::AssemblyWizardState,
+    /// Persistent global hardware catalog (`hardware_catalog.json`) editable in Materials tab & via MCP
+    pub hardware_catalog: crate::hardware::HardwareCatalog,
     /// Minimalist mobile-friendly 3D Viewer mode (open, orbit/zoom/pan, close only)
     pub viewer_mode: bool,
     /// Deferred 3D auto-fit flag so portrait/mobile screen aspect ratio is applied on first frame
@@ -588,6 +590,7 @@ impl Default for QuadFurnApp {
             show_hotkeys_modal: false,
             show_about_modal: false,
             wizard_ui: wizard_ui::AssemblyWizardState::default(),
+            hardware_catalog: crate::hardware::HardwareCatalog::load_or_default(lang),
             viewer_mode: crate::web::detect_viewer_mode(),
             viewer_needs_fit: false,
             viewer_error: None,
@@ -1923,6 +1926,18 @@ impl<'a> mcp_server::McpHost for AppMcpHost<'a> {
         self.app.language
     }
 
+    fn hardware_catalog(&self) -> &crate::hardware::HardwareCatalog {
+        &self.app.hardware_catalog
+    }
+
+    fn hardware_catalog_mut(&mut self) -> &mut crate::hardware::HardwareCatalog {
+        &mut self.app.hardware_catalog
+    }
+
+    fn save_hardware_catalog(&self) -> Result<(), String> {
+        self.app.hardware_catalog.save()
+    }
+
     fn fit_active_viewports(&mut self) {
         if let Some(doc) = self.app.documents.get_mut(self.app.active_doc_idx) {
             doc.viewport_ctrl.fit_all_to_window(&doc.project);
@@ -2843,7 +2858,7 @@ impl eframe::App for QuadFurnApp {
                         theme_popup = theme_popup.open(true);
                     }
                     theme_popup.show(|ui| {
-                        ui.set_min_width(390.0);
+                        ui.set_width(428.0);
 
                         // 1. DEFAULT / STANDARD THEMES AT TOP
                         ui.label(
@@ -2852,12 +2867,14 @@ impl eframe::App for QuadFurnApp {
                                 .size(12.0),
                         );
                         for choice in ThemeChoice::DEFAULT_THEMES {
-                            if ui
-                                .selectable_label(
-                                    self.theme_choice == choice,
-                                    choice.label_i18n(lang),
-                                )
-                                .clicked()
+                            if crate::theme::theme_choice_row(
+                                ui,
+                                choice,
+                                self.theme_choice == choice,
+                                choice.label_i18n(lang),
+                                420.0,
+                            )
+                            .clicked()
                             {
                                 self.theme_choice = choice;
                                 self.theme_choice.apply(ctx);
@@ -2876,19 +2893,21 @@ impl eframe::App for QuadFurnApp {
                         // 2 & 3. TWO COLUMNS: DARK THEMES (LEFT) & LIGHT THEMES (RIGHT)
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.set_min_width(185.0);
+                                ui.set_width(204.0);
                                 ui.label(
                                     RichText::new(lang.t("theme.group_dark"))
                                         .strong()
                                         .size(12.0),
                                 );
                                 for choice in ThemeChoice::DARK_THEMES {
-                                    if ui
-                                        .selectable_label(
-                                            self.theme_choice == choice,
-                                            choice.label_i18n(lang),
-                                        )
-                                        .clicked()
+                                    if crate::theme::theme_choice_row(
+                                        ui,
+                                        choice,
+                                        self.theme_choice == choice,
+                                        choice.label_i18n(lang),
+                                        200.0,
+                                    )
+                                    .clicked()
                                     {
                                         self.theme_choice = choice;
                                         self.theme_choice.apply(ctx);
@@ -2906,19 +2925,21 @@ impl eframe::App for QuadFurnApp {
                             ui.separator();
 
                             ui.vertical(|ui| {
-                                ui.set_min_width(185.0);
+                                ui.set_width(204.0);
                                 ui.label(
                                     RichText::new(lang.t("theme.group_light"))
                                         .strong()
                                         .size(12.0),
                                 );
                                 for choice in ThemeChoice::LIGHT_THEMES {
-                                    if ui
-                                        .selectable_label(
-                                            self.theme_choice == choice,
-                                            choice.label_i18n(lang),
-                                        )
-                                        .clicked()
+                                    if crate::theme::theme_choice_row(
+                                        ui,
+                                        choice,
+                                        self.theme_choice == choice,
+                                        choice.label_i18n(lang),
+                                        200.0,
+                                    )
+                                    .clicked()
                                     {
                                         self.theme_choice = choice;
                                         self.theme_choice.apply(ctx);
@@ -3876,6 +3897,7 @@ impl eframe::App for QuadFurnApp {
                         ui_specification_tab(
                             ui,
                             &mut doc.project,
+                            &self.hardware_catalog,
                             &mut self.status_msg,
                             lang,
                             |proj| Self::push_undo(undo_ref, proj),
@@ -3898,6 +3920,7 @@ impl eframe::App for QuadFurnApp {
                         ui_materials_manager_tab(
                             ui,
                             &mut doc.project,
+                            &mut self.hardware_catalog,
                             &mut doc.active_material_id,
                             &mut doc.loaded_textures,
                             &mut doc.texture_warnings,
