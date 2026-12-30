@@ -858,9 +858,10 @@ pub fn ui_top_transform_toolbar(
     active_material_id: &mut MaterialId,
     viewport_ctrl: &mut QuadViewportController,
     mut on_before_mutate: impl FnMut(&Project),
-) {
+) -> bool {
     let lang = viewport_ctrl.lang;
     let mm_suffix = lang.t(" mm");
+    let mut open_wizard_clicked = false;
 
     ui.spacing_mut().interact_size.y = 22.0;
     ui.spacing_mut().item_spacing.x = 6.0;
@@ -966,6 +967,16 @@ pub fn ui_top_transform_toolbar(
             .clicked()
         {
             viewport_ctrl.fit_all_to_window(project);
+        }
+
+        ui.separator();
+
+        if ui
+            .button(RichText::new(lang.t("wizard.toolbar_btn")).strong())
+            .on_hover_text(lang.t("wizard.toolbar_tip"))
+            .clicked()
+        {
+            open_wizard_clicked = true;
         }
 
         // Automatic self-explanatory warning pill — ONLY appears when real issues exist!
@@ -1321,6 +1332,8 @@ pub fn ui_top_transform_toolbar(
             );
         }
     });
+
+    open_wizard_clicked
 }
 
 /// System clipboard prefix for copying parts between QuadFurn tabs and windows

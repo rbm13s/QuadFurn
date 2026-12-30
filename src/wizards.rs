@@ -809,9 +809,170 @@ pub fn render_project_preview_png(
     Ok(out.into_inner())
 }
 
+/// Estimates the clear internal opening `[min..max]` and typical carcass board thickness (mm)
+/// from either the currently selected parts (e.g., two side walls or a carcass) or all visible
+/// non-facade parts of the project when nothing is selected.
+pub fn detect_opening_from_parts(
+    project: &Project,
+    selected_ids: &[PartId],
+) -> Option<(Vec3, Vec3, f32)> {
+    let mut candidates: Vec<&PartBlock> = if !selected_ids.is_empty() {
+        project
+            .parts
+            .iter()
+            .filter(|p| p.visible && !p.is_facade && selected_ids.contains(&p.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if candidates.is_empty() {
+        candidates = project
+            .parts
+            .iter()
+            .filter(|p| project.is_part_visible(p) && !p.is_facade)
+            .collect();
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let mut outer_min = Vec3::splat(f32::MAX);
+    let mut outer_max = Vec3::splat(f32::MIN);
+    let mut thicknesses: Vec<f32> = Vec::new();
+
+    for p in &candidates {
+        let t = project.get_material_thickness(p.material_id);
+        let (pmin, pmax) = p.world_aabb(t);
+        outer_min = outer_min.min(pmin);
+        outer_max = outer_max.max(pmax);
+        if t > 6.5 {
+            thicknesses.push(t);
+        }
+    }
+
+    thicknesses.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let carcass_t = thicknesses
+        .get(thicknesses.len() / 2)
+        .copied()
+        .unwrap_or(18.0);
+
+    // 1. X opening: inner faces of leftmost/rightmost VerticalYZ panels near outer X bounds
+    let mut verts: Vec<(f32, f32, Vec3, Vec3)> = candidates
+        .iter()
+        .filter(|p| p.orientation == PartOrientation::VerticalYZ)
+        .map(|p| {
+            let t = project.get_material_thickness(p.material_id);
+            let (a, b) = p.world_aabb(t);
+            (a.x, b.x, a, b)
+        })
+        .collect();
+    verts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let (mut open_min_x, mut open_max_x) = if verts.len() >= 2 {
+        (verts.first().unwrap().1, verts.last().unwrap().0)
+    } else {
+        (outer_min.x, outer_max.x)
+    };
+
+    // 2. Z opening: inner faces of lowest/highest HorizontalXY panels (ignoring FrontalXZ plinths)
+    let mut horiz: Vec<(f32, f32)> = candidates
+        .iter()
+        .filter(|p| p.orientation == PartOrientation::HorizontalXY)
+        .map(|p| {
+            let t = project.get_material_thickness(p.material_id);
+            let (a, b) = p.world_aabb(t);
+            (a.z, b.z)
+        })
+        .collect();
+    horiz.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let (mut open_min_z, mut open_max_z) = if horiz.len() >= 2 {
+        (horiz.first().unwrap().1, horiz.last().unwrap().0)
+    } else if horiz.len() == 1 {
+        let h = horiz[0];
+        if (h.0 - outer_min.z).abs() < (outer_max.z - h.1).abs() {
+            (h.1, outer_max.z)
+        } else {
+            (outer_min.z, h.0)
+        }
+    } else {
+        (outer_min.z, outer_max.z)
+    };
+
+    // 3. Y opening: skip thin HDF back panel (<= 6.5 mm) sitting at the rear
+    let mut open_min_y = outer_min.y;
+    for p in &candidates {
+        let t = project.get_material_thickness(p.material_id);
+        if p.orientation == PartOrientation::FrontalXZ && t <= 6.5 {
+            let (a, b) = p.world_aabb(t);
+            if (a.y - outer_min.y).abs() < 15.0 {
+                open_min_y = open_min_y.max(b.y);
+            }
+        }
+    }
+    let open_max_y = outer_max.y;
+
+    // Fallback guards if selected parts didn't enclose a valid clear span
+    if open_max_x - open_min_x < 20.0 {
+        open_min_x = outer_min.x;
+        open_max_x = outer_max.x;
+    }
+    if open_max_z - open_min_z < 20.0 {
+        open_min_z = outer_min.z;
+        open_max_z = outer_max.z;
+    }
+    if open_max_y - open_min_y < 20.0 {
+        open_min_y = outer_min.y;
+    }
+
+    Some((
+        Vec3::new(open_min_x, open_min_y, open_min_z),
+        Vec3::new(open_max_x, open_max_y, open_max_z),
+        carcass_t,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_detect_opening_from_carcass_and_two_sides() {
+        let mut proj = Project::new_empty("Opening Detect Test");
+        let mat_id = proj.materials[0].id;
+        let back_id = proj.materials.iter().find(|m| m.thickness_mm <= 4.0).map(|m| m.id);
+
+        let (_gid, ids, inner_min, inner_max) = build_carcass(
+            &mut proj,
+            &CarcassParams {
+                width_mm: 900.0,
+                height_mm: 2000.0,
+                depth_mm: 550.0,
+                origin_mm: Vec3::new(100.0, 0.0, 0.0),
+                plinth_height_mm: 100.0,
+                material_id: mat_id,
+                back_material_id: back_id,
+                front_edge_id: None,
+                group_name: "Wardrobe".to_string(),
+                include_back: true,
+            },
+        );
+
+        // 1. Whole project auto-detect matches build_carcass inner opening exactly
+        let (det_min, det_max, t) =
+            detect_opening_from_parts(&proj, &[]).expect("Should detect opening");
+        assert!((det_min - inner_min).length() < 0.1, "min mismatch: {:?} vs {:?}", det_min, inner_min);
+        assert!((det_max - inner_max).length() < 0.1, "max mismatch: {:?} vs {:?}", det_max, inner_max);
+        assert!((t - proj.get_material_thickness(mat_id)).abs() < 0.1);
+
+        // 2. Selecting only left and right sides (ids[0], ids[1]) detects X span between them
+        let (s_min, s_max, _) =
+            detect_opening_from_parts(&proj, &[ids[0], ids[1]]).expect("Should detect between sides");
+        assert!((s_min.x - inner_min.x).abs() < 0.1);
+        assert!((s_max.x - inner_max.x).abs() < 0.1);
+    }
 
     #[test]
     fn test_wizard_full_cabinet_with_shelves_doors_and_drawers_has_zero_collisions() {

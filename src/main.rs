@@ -16,6 +16,7 @@ mod ui_panels;
 pub mod update_checker;
 mod viewport;
 mod web;
+mod wizard_ui;
 mod wizards;
 
 pub use crate::theme::ThemeChoice;
@@ -427,6 +428,8 @@ pub struct QuadFurnApp {
     pub show_hotkeys_modal: bool,
     /// Whether the About QuadFurn modal window is open
     pub show_about_modal: bool,
+    /// State for the beginner-friendly 4-tab Assembly Wizard modal
+    pub wizard_ui: wizard_ui::AssemblyWizardState,
     /// Minimalist mobile-friendly 3D Viewer mode (open, orbit/zoom/pan, close only)
     pub viewer_mode: bool,
     /// Optional error message shown on the empty 3D Viewer screen if a file failed to load
@@ -481,6 +484,7 @@ impl Default for QuadFurnApp {
             hierarchy_tree_height: settings.hierarchy_tree_height,
             show_hotkeys_modal: false,
             show_about_modal: false,
+            wizard_ui: wizard_ui::AssemblyWizardState::default(),
             viewer_mode: crate::web::detect_viewer_mode(),
             viewer_error: None,
             mcp_enabled: settings.mcp_enabled,
@@ -3666,11 +3670,12 @@ impl eframe::App for QuadFurnApp {
                 AppTab::Designer4View => {
                     doc.viewport_ctrl.refresh_engineering_report(&doc.project);
                     // ROW 4: Top transform toolbar for precise dimensions, coordinates, and snapping
+                    let mut open_wizard_requested = false;
                     egui::Panel::top("top_transform_bar")
                         .frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8, 3)))
                         .show(ui, |ui| {
                         let undo_ref = &mut doc.undo_stack;
-                        ui_top_transform_toolbar(
+                        open_wizard_requested = ui_top_transform_toolbar(
                             ui,
                             &mut doc.project,
                             &mut doc.selected_part,
@@ -3679,6 +3684,34 @@ impl eframe::App for QuadFurnApp {
                             |proj| Self::push_undo(undo_ref, proj),
                         );
                     });
+
+                    if open_wizard_requested {
+                        let sel_ids: Vec<PartId> = if !doc.viewport_ctrl.selected_parts.is_empty() {
+                            doc.viewport_ctrl.selected_parts.clone()
+                        } else if let Some(pid) = doc.selected_part {
+                            vec![pid]
+                        } else {
+                            Vec::new()
+                        };
+                        self.wizard_ui.open_for_project(
+                            &doc.project,
+                            &sel_ids,
+                            doc.active_material_id,
+                            lang,
+                        );
+                    }
+
+                    let undo_ref_wiz = &mut doc.undo_stack;
+                    wizard_ui::render_assembly_wizard_modal(
+                        ctx,
+                        &mut self.wizard_ui,
+                        &mut doc.project,
+                        &mut doc.selected_part,
+                        &mut doc.viewport_ctrl,
+                        lang,
+                        &mut self.status_msg,
+                        |proj| Self::push_undo(undo_ref_wiz, proj),
+                    );
 
                     // RIGHT INSPECTOR DOCK: Collapsible sections, vertically resizable tree, Move Up/Down
                     egui::Panel::right("right_block_inspector")
