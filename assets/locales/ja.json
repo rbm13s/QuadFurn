@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "ツールバーの1列 / 2列表示を切り替え",
+  "ui.display_menu": "👁 表示 ▾",
+  "ui.snap_menu": "スナップ",
   "view.hide_doors": "👁 扉を隠す",
   "view.hide_doors_empty_tip": "扉がまだ設定されていません。扉を選択し、右側のプロパティで「🚪 扉 / 前板」にチェックを入れてください",
   "view.hide_doors_tip": "「🚪 扉 / 前板」マークのパーツを一時的に非表示にします（L字キッチンにも対応）",

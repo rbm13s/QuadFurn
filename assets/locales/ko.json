@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "1열 또는 2열 도구 모음 전환",
+  "ui.display_menu": "👁 표시 ▾",
+  "ui.snap_menu": "스냅",
   "view.hide_doors": "👁 도어 숨기기",
   "view.hide_doors_empty_tip": "표시된 도어가 없습니다. 도어를 선택하고 오른쪽 속성에서 '🚪 도어 / 전면판'을 체크하세요",
   "view.hide_doors_tip": "'🚪 도어 / 전면판'으로 표시된 부재를 일시적으로 숨깁니다 (ㄱ자 주방에서도 동작)",

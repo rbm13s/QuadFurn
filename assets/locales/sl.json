@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Preklopi orodno vrstico med 1 in 2 stolpcema",
+  "ui.display_menu": "👁 Pogled ▾",
+  "ui.snap_menu": "Pripni",
   "view.hide_doors": "👁 Skrij vrata",
   "view.hide_doors_empty_tip": "Nobena ličnica še ni označena. Izberite vrata in obkljukajte «🚪 Vrata / ličnica» v lastnostih na desni",
   "view.hide_doors_tip": "Začasno skrije vse kose z oznako «🚪 Vrata / ličnica» (deluje tudi pri kotnih kuhinjah)",

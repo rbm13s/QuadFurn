@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Comutare bară de instrumente pe 1 sau 2 coloane",
+  "ui.display_menu": "👁 Afișare ▾",
+  "ui.snap_menu": "Aliniere",
   "view.hide_doors": "👁 Ascunde uși",
   "view.hide_doors_empty_tip": "Nu există fronturi marcate încă. Selectați o ușă și bifați «🚪 Ușă / front» în proprietățile din dreapta",
   "view.hide_doors_tip": "Ascunde temporar toate piesele marcate «🚪 Ușă / front» (funcționează și la bucătării pe colț)",

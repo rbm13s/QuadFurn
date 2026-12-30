@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Lülita tööriistariba 1 või 2 veeru vahel",
+  "ui.display_menu": "👁 Vaade ▾",
+  "ui.snap_menu": "Haakimine",
   "view.hide_doors": "👁 Peida uksed",
   "view.hide_doors_empty_tip": "Ühtegi esipaneeli pole veel märgitud. Valige uks ja märkige paremal «🚪 Uks / esipaneel»",
   "view.hide_doors_tip": "Peidab ajutiselt kõik «🚪 Uks / esipaneel» märkega detailid (töötab ka nurgaköökides)",

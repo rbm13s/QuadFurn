@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Prepnúť panel nástrojov na 1 alebo 2 stĺpce",
+  "ui.display_menu": "👁 Zobrazenie ▾",
+  "ui.snap_menu": "Prichytiť",
   "view.hide_doors": "👁 Skryť dvierka",
   "view.hide_doors_empty_tip": "Zatiaľ nie sú označené žiadne čelá. Vyberte dvierka a zaškrtnite «🚪 Dvierka / čelo» vo Vlastnostiach vpravo",
   "view.hide_doors_tip": "Dočasne skryje všetky dielce označené ako «🚪 Dvierka / čelo» (funguje aj pri rohových kuchyniach)",

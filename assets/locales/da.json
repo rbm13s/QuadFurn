@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Skift værktøjslinje mellem 1 og 2 kolonner",
+  "ui.display_menu": "👁 Visning ▾",
+  "ui.snap_menu": "Fastgør",
   "view.hide_doors": "👁 Skjul låger",
   "view.hide_doors_empty_tip": "Ingen fronter markeret endnu. Vælg en låge og afkryds '🚪 Låge / front' i egenskaber til højre",
   "view.hide_doors_tip": "Skjuler midlertidigt alle dele markeret som '🚪 Låge / front' (virker også ved hjørnekøkkener)",

@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Einspaltige oder zweispaltige Werkzeugleiste umschalten",
+  "ui.display_menu": "👁 Ansicht ▾",
+  "ui.snap_menu": "Fang",
   "view.hide_doors": "👁 Türen ausblenden",
   "view.hide_doors_empty_tip": "Noch keine Fronten markiert. Wählen Sie eine Tür aus und aktivieren Sie rechts «🚪 Tür / Front»",
   "view.hide_doors_tip": "Blendet vorübergehend alle als «🚪 Tür / Front» markierten Teile aus (funktioniert auch bei L-Küchen)",

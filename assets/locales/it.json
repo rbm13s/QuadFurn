@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Attiva/disattiva barra degli strumenti a 1 o 2 colonne",
+  "ui.display_menu": "👁 Vista ▾",
+  "ui.snap_menu": "Aggancio",
   "view.hide_doors": "👁 Nascondi ante",
   "view.hide_doors_empty_tip": "Nessun frontale contrassegnato. Seleziona un'anta e spunta «🚪 Anta / frontale» nelle proprietà a destra",
   "view.hide_doors_tip": "Nasconde temporaneamente tutti i pezzi contrassegnati come «🚪 Anta / frontale» (anche in cucine ad angolo)",

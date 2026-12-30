@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Perjungti įrankių juostą į 1 arba 2 stulpelius",
+  "ui.display_menu": "👁 Rodinys ▾",
+  "ui.snap_menu": "Pririšimas",
   "view.hide_doors": "👁 Slėpti dureles",
   "view.hide_doors_empty_tip": "Dar nepažymėtas nė vienas fasadas. Pasirinkite dureles ir dešinėje pažymėkite «🚪 Durelės / fasadas»",
   "view.hide_doors_tip": "Laikinai paslepia visas detales su žyma «🚪 Durelės / fasadas» (veikia ir kampinėse virtuvėse)",

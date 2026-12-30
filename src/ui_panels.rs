@@ -10,8 +10,7 @@ use crate::model::{
     PartOrientation, Project,
 };
 use crate::theme::{
-    FA_ARROW_DOWN, FA_ARROW_UP, FA_CLONE, FA_COPY, FA_CUBE, FA_EXPAND, FA_PASTE, FA_POINTER,
-    FA_ROTATE, FA_RULER, FA_TABLE_CELLS_LARGE, FA_TRASH,
+    FA_ARROW_DOWN, FA_ARROW_UP, FA_CLONE, FA_CUBE, FA_POINTER, FA_ROTATE, FA_RULER, FA_TRASH,
 };
 use crate::viewport::{EditorTool, QuadViewportController};
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2 as EguiVec2};
@@ -739,52 +738,6 @@ pub fn ui_left_tools_dock(
 
                     if draw_dock_btn(
                         ui,
-                        FA_COPY,
-                        false,
-                        false,
-                        has_sel,
-                        &crate::i18n::adapt_shortcuts(lang.t("📄 Copy (Ctrl+C)")),
-                    ) {
-                        perform_copy_selection(
-                            ui.ctx(),
-                            project,
-                            *selected_part,
-                            &viewport_ctrl.selected_parts,
-                            clipboard,
-                            status_msg,
-                            lang,
-                        );
-                    }
-                    col_idx += 1;
-                    if col_idx % cols == 0 {
-                        ui.end_row();
-                    }
-
-                    if draw_dock_btn(
-                        ui,
-                        FA_PASTE,
-                        false,
-                        false,
-                        !clipboard.is_empty(),
-                        &crate::i18n::adapt_shortcuts(lang.t("📥 Paste (Ctrl+V)")),
-                    ) {
-                        perform_paste_clipboard(
-                            project,
-                            selected_part,
-                            &mut viewport_ctrl.selected_parts,
-                            clipboard,
-                            status_msg,
-                            lang,
-                            &mut on_before_mutate,
-                        );
-                    }
-                    col_idx += 1;
-                    if col_idx % cols == 0 {
-                        ui.end_row();
-                    }
-
-                    if draw_dock_btn(
-                        ui,
                         FA_TRASH,
                         false,
                         false,
@@ -805,48 +758,7 @@ pub fn ui_left_tools_dock(
                         ui.end_row();
                     }
                 });
-
-            draw_dock_divider(ui);
-
-            // 4. Viewport Management (4x Equal Views, Fit to Window)
-            egui::Grid::new("left_dock_views")
-                .num_columns(cols)
-                .spacing([4.0, 4.0])
-                .show(ui, |ui| {
-                    let mut col_idx = 0;
-
-                    if draw_dock_btn(
-                        ui,
-                        FA_TABLE_CELLS_LARGE,
-                        false,
-                        false,
-                        true,
-                        lang.t("⊞ Equal Views"),
-                    ) {
-                        *active_tab = AppTab::Designer4View;
-                        viewport_ctrl.equalize_viewports();
-                    }
-                    col_idx += 1;
-                    if col_idx % cols == 0 {
-                        ui.end_row();
-                    }
-
-                    if draw_dock_btn(
-                        ui,
-                        FA_EXPAND,
-                        false,
-                        false,
-                        true,
-                        lang.t("📐 Fit to Window"),
-                    ) {
-                        *active_tab = AppTab::Designer4View;
-                        viewport_ctrl.fit_all_to_window(project);
-                    }
-                    col_idx += 1;
-                    if col_idx % cols != 0 {
-                        ui.end_row();
-                    }
-                });
+            let _ = clipboard;
         });
 }
 
@@ -870,7 +782,23 @@ pub fn ui_top_transform_toolbar(
         ui.spacing_mut().interact_size.y = 22.0;
         ui.spacing_mut().item_spacing.x = 6.0;
 
-        // 1. Active material selection (for new parts)
+        // 1. Primary Beginner Entry: Assembly Wizard + Active Material
+        let wiz_btn = egui::Button::new(
+            RichText::new(lang.t("wizard.toolbar_btn"))
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(Color32::from_rgb(37, 99, 235));
+        if ui
+            .add(wiz_btn)
+            .on_hover_text(lang.t("wizard.toolbar_tip"))
+            .clicked()
+        {
+            open_wizard_clicked = true;
+        }
+
+        ui.separator();
+
         ui.label(RichText::new(lang.t("Material:")).strong());
         let active_mat_name = project
             .get_material(*active_material_id)
@@ -878,7 +806,7 @@ pub fn ui_top_transform_toolbar(
             .unwrap_or_else(|| lang.t("Select...").to_string());
         egui::ComboBox::from_id_salt("active_mat_combo")
             .selected_text(active_mat_name)
-            .width(195.0)
+            .width(185.0)
             .show_ui(ui, |ui| {
                 for m in &project.materials {
                     let label = format!("{} ({:.0}{})", m.name, m.thickness_mm, mm_suffix);
@@ -888,50 +816,87 @@ pub fn ui_top_transform_toolbar(
 
         ui.separator();
 
-        // 2. Snapping and grid step (mm)
-        ui.checkbox(&mut viewport_ctrl.grid_snap_enabled, lang.t("Grid"));
-        ui.add(
-            math_drag_value(&mut viewport_ctrl.grid_step_mm)
-                .speed(1.0)
-                .range(0.5..=200.0)
-                .suffix(mm_suffix),
-        )
-        .on_hover_text(lang.t("Grid snap step in millimeters (1, 5, 9, 18, 50 mm)"));
+        // 2. Compact Snapping & Grid dropdown (instead of 7 separate toolbar widgets)
+        let snap_label = if viewport_ctrl.grid_snap_enabled {
+            format!("🧲 {:.0}{} ▾", viewport_ctrl.grid_step_mm, mm_suffix)
+        } else {
+            format!("🧲 {} ▾", lang.t("ui.snap_menu"))
+        };
+        ui.menu_button(snap_label, |ui| {
+            ui.set_min_width(220.0);
+            ui.checkbox(&mut viewport_ctrl.grid_snap_enabled, lang.t("Grid"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    math_drag_value(&mut viewport_ctrl.grid_step_mm)
+                        .speed(1.0)
+                        .range(0.5..=200.0)
+                        .suffix(mm_suffix),
+                )
+                .on_hover_text(lang.t("Grid snap step in millimeters (1, 5, 9, 18, 50 mm)"));
+                for preset in [1.0_f32, 9.0, 18.0, 50.0] {
+                    let is_sel = (viewport_ctrl.grid_step_mm - preset).abs() < 0.1;
+                    let preset_str = format!("{:.0}", preset);
+                    if ui
+                        .selectable_label(is_sel, &preset_str)
+                        .on_hover_text(lang.tf("fmt.set_grid_step_tip", &[&preset_str]))
+                        .clicked()
+                    {
+                        viewport_ctrl.grid_step_mm = preset;
+                        viewport_ctrl.grid_snap_enabled = true;
+                    }
+                }
+            });
+            ui.separator();
+            ui.checkbox(
+                &mut viewport_ctrl.edge_snap_enabled,
+                lang.t("Snap to edges"),
+            )
+            .on_hover_text(lang.t("Snap part edges flush against neighboring parts"));
+        });
 
-        for preset in [1.0_f32, 9.0, 18.0, 50.0] {
-            let is_sel = (viewport_ctrl.grid_step_mm - preset).abs() < 0.1;
-            let preset_str = format!("{:.0}", preset);
+        // 3. Compact View & Dimensions dropdown
+        ui.menu_button(lang.t("ui.display_menu"), |ui| {
+            ui.set_min_width(210.0);
+            ui.checkbox(
+                &mut viewport_ctrl.show_distance_callouts,
+                lang.t("Gaps (mm)"),
+            )
+            .on_hover_text(lang.t("Display distances from selected part to neighboring parts"));
+
+            ui.checkbox(
+                &mut viewport_ctrl.show_section_dims,
+                lang.t("view.opening_dims"),
+            )
+            .on_hover_text(lang.t("view.opening_dims_tip"));
+
+            ui.separator();
+
             if ui
-                .selectable_label(is_sel, &preset_str)
-                .on_hover_text(lang.tf("fmt.set_grid_step_tip", &[&preset_str]))
+                .button(lang.t("⊞ Equal Views"))
+                .on_hover_text(
+                    lang.t("Reset splitters and equalize all 4 viewport window sizes (50% / 50%)"),
+                )
                 .clicked()
             {
-                viewport_ctrl.grid_step_mm = preset;
+                viewport_ctrl.equalize_viewports();
+                ui.close();
             }
-        }
+
+            if ui
+                .button(lang.t("📐 Fit to Window"))
+                .on_hover_text(
+                    lang.t("Fit the entire model into all 2D projections and the 3D view"),
+                )
+                .clicked()
+            {
+                viewport_ctrl.fit_all_to_window(project);
+                ui.close();
+            }
+        });
 
         ui.separator();
 
-        ui.checkbox(
-            &mut viewport_ctrl.edge_snap_enabled,
-            lang.t("Snap to edges"),
-        )
-        .on_hover_text(lang.t("Snap part edges flush against neighboring parts"));
-
-        ui.checkbox(
-            &mut viewport_ctrl.show_distance_callouts,
-            lang.t("Gaps (mm)"),
-        )
-        .on_hover_text(lang.t("Display distances from selected part to neighboring parts"));
-
-        ui.checkbox(
-            &mut viewport_ctrl.show_section_dims,
-            lang.t("view.opening_dims"),
-        )
-        .on_hover_text(lang.t("view.opening_dims_tip"));
-
-        ui.separator();
-
+        // 4. Most-used 1-click actions: Hide Doors & Fit View
         let facade_count = project.parts.iter().filter(|p| p.is_facade).count();
         let doors_label = if viewport_ctrl.hide_facades {
             lang.t("view.show_doors")
@@ -952,31 +917,11 @@ pub fn ui_top_transform_toolbar(
         }
 
         if ui
-            .button(lang.t("⊞ Equal Views"))
-            .on_hover_text(
-                lang.t("Reset splitters and equalize all 4 viewport window sizes (50% / 50%)"),
-            )
-            .clicked()
-        {
-            viewport_ctrl.equalize_viewports();
-        }
-
-        if ui
-            .button(lang.t("📐 Fit to Window"))
+            .button("📐")
             .on_hover_text(lang.t("Fit the entire model into all 2D projections and the 3D view"))
             .clicked()
         {
             viewport_ctrl.fit_all_to_window(project);
-        }
-
-        ui.separator();
-
-        if ui
-            .button(RichText::new(lang.t("wizard.toolbar_btn")).strong())
-            .on_hover_text(lang.t("wizard.toolbar_tip"))
-            .clicked()
-        {
-            open_wizard_clicked = true;
         }
 
         // Automatic self-explanatory warning pill — ONLY appears when real issues exist!
@@ -1087,6 +1032,15 @@ pub fn ui_top_transform_toolbar(
                 });
         }
     });
+
+    // Contextual second row: ONLY appears when a part or group is selected (keeps viewport spacious otherwise)
+    let has_valid_single = selected_part
+        .map(|id| project.parts.iter().any(|p| p.id == id))
+        .unwrap_or(false);
+    let has_valid_multi = viewport_ctrl.selected_parts.len() > 1;
+    if !has_valid_single && !has_valid_multi {
+        return open_wizard_clicked;
+    }
 
     ui.add_space(2.0);
     ui.separator();
@@ -1590,13 +1544,14 @@ pub fn ui_right_inspector(
     hierarchy_tree_height: &mut f32,
     active_material_id: &mut MaterialId,
     new_group_name_buf: &mut String,
-    clipboard: &mut Vec<ClipboardPart>,
+    _clipboard: &mut Vec<ClipboardPart>,
     status_msg: &mut String,
     lang: AppLanguage,
     mut on_tree_height_changed: impl FnMut(),
     mut on_before_mutate: impl FnMut(&Project),
-) {
+) -> bool {
     let mm_suffix = lang.t(" mm");
+    let mut open_wizard_clicked = false;
     ui.heading(lang.t("Part Inspector"));
 
     // 1. Collapsible Groups & Parts Tree Section
@@ -1604,34 +1559,7 @@ pub fn ui_right_inspector(
         .id_salt("inspector_hierarchy_collapse")
         .default_open(true)
         .show(ui, |ui| {
-            // New group creation row
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(new_group_name_buf)
-                        .hint_text(lang.t("New group name..."))
-                        .desired_width(140.0),
-                );
-                if ui.button(lang.t("📁 +Group")).clicked() {
-                    on_before_mutate(project);
-                    let gid = project.alloc_id();
-                    let gname = if new_group_name_buf.trim().is_empty() {
-                        format!("{} {}", lang.t("Group"), project.groups.len() + 1)
-                    } else {
-                        new_group_name_buf.trim().to_string()
-                    };
-                    project.groups.push(PartGroup {
-                        id: gid,
-                        name: gname,
-                        visible: true,
-                        locked: false,
-                        expanded: true,
-                    });
-                    *selected_group = Some(gid);
-                    new_group_name_buf.clear();
-                }
-            });
-
-            // Header action strip: Move Up (↑), Move Down (↓), Copy, Paste, Duplicate, Delete
+            // Single compact header action strip: Move Up (↑), Move Down (↓), +Group popup, Duplicate, Delete
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let can_up =
@@ -1640,10 +1568,7 @@ pub fn ui_right_inspector(
                     can_move_hierarchy_item(project, *selected_group, *selected_part, 1);
 
                 if ui
-                    .add_enabled(
-                        can_up,
-                        egui::Button::new(FA_ARROW_UP),
-                    )
+                    .add_enabled(can_up, egui::Button::new(FA_ARROW_UP))
                     .on_hover_text(lang.t("inspector.move_up_tip"))
                     .clicked()
                 {
@@ -1652,10 +1577,7 @@ pub fn ui_right_inspector(
                 }
 
                 if ui
-                    .add_enabled(
-                        can_down,
-                        egui::Button::new(FA_ARROW_DOWN),
-                    )
+                    .add_enabled(can_down, egui::Button::new(FA_ARROW_DOWN))
                     .on_hover_text(lang.t("inspector.move_down_tip"))
                     .clicked()
                 {
@@ -1665,47 +1587,40 @@ pub fn ui_right_inspector(
 
                 ui.separator();
 
+                // Compact popup button for adding a new group (saves permanent input row space)
+                ui.menu_button(lang.t("📁 +Group"), |ui| {
+                    ui.set_min_width(210.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(new_group_name_buf)
+                            .hint_text(lang.t("New group name..."))
+                            .desired_width(195.0),
+                    );
+                    let enter_pressed =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter_pressed || ui.button(lang.t("wizard.create_btn")).clicked() {
+                        on_before_mutate(project);
+                        let gid = project.alloc_id();
+                        let gname = if new_group_name_buf.trim().is_empty() {
+                            format!("{} {}", lang.t("Group"), project.groups.len() + 1)
+                        } else {
+                            new_group_name_buf.trim().to_string()
+                        };
+                        project.groups.push(PartGroup {
+                            id: gid,
+                            name: gname,
+                            visible: true,
+                            locked: false,
+                            expanded: true,
+                        });
+                        *selected_group = Some(gid);
+                        new_group_name_buf.clear();
+                        ui.close();
+                    }
+                });
+
+                ui.separator();
+
                 let has_sel = selected_part.is_some() || !selected_parts.is_empty();
-                if ui
-                    .add_enabled(has_sel, egui::Button::new(FA_COPY))
-                    .on_hover_text(format!(
-                        "{}\n{}",
-                        crate::i18n::adapt_shortcuts(lang.t("📄 Copy (Ctrl+C)")),
-                        lang.t("Copy selected parts to clipboard (can be pasted into another tab or window)")
-                    ))
-                    .clicked()
-                {
-                    perform_copy_selection(
-                        ui.ctx(),
-                        project,
-                        *selected_part,
-                        selected_parts,
-                        clipboard,
-                        status_msg,
-                        lang,
-                    );
-                }
-
-                if ui
-                    .add_enabled(!clipboard.is_empty(), egui::Button::new(FA_PASTE))
-                    .on_hover_text(format!(
-                        "{}\n{}",
-                        crate::i18n::adapt_shortcuts(lang.t("📥 Paste (Ctrl+V)")),
-                        lang.t("Paste copied parts into the current furniture product")
-                    ))
-                    .clicked()
-                {
-                    perform_paste_clipboard(
-                        project,
-                        selected_part,
-                        selected_parts,
-                        clipboard,
-                        status_msg,
-                        lang,
-                        &mut on_before_mutate,
-                    );
-                }
-
                 if ui
                     .add_enabled(has_sel, egui::Button::new(FA_CLONE))
                     .on_hover_text(crate::i18n::adapt_shortcuts(
@@ -2207,14 +2122,46 @@ pub fn ui_right_inspector(
                     });
                 }
             } else {
-                ui.label(
-                    RichText::new(lang.t(
-                        "Select a part in the tree above or click it in the 2D/3D view to configure dimensions, material, and edge bandings.",
-                    ))
-                    .color(Color32::GRAY),
-                );
+                let is_dark = ui.visuals().dark_mode;
+                egui::Frame::NONE
+                    .fill(if is_dark {
+                        Color32::from_rgb(28, 34, 44)
+                    } else {
+                        Color32::from_rgb(238, 243, 250)
+                    })
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(12, 12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(lang.t(
+                                "Select a part in the tree above or click it in the 2D/3D view to configure dimensions, material, and edge bandings.",
+                            ))
+                            .color(if is_dark {
+                                Color32::from_rgb(175, 190, 210)
+                            } else {
+                                Color32::from_rgb(65, 80, 100)
+                            }),
+                        );
+                        ui.add_space(10.0);
+                        let wiz_btn = egui::Button::new(
+                            RichText::new(lang.t("wizard.window_title"))
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(37, 99, 235))
+                        .min_size(egui::vec2(ui.available_width(), 30.0));
+                        if ui
+                            .add(wiz_btn)
+                            .on_hover_text(lang.t("wizard.toolbar_tip"))
+                            .clicked()
+                        {
+                            open_wizard_clicked = true;
+                        }
+                    });
             }
         });
+
+    open_wizard_clicked
 }
 
 #[allow(clippy::too_many_arguments)]

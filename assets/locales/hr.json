@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Prebaci traku alata u 1 ili 2 stupca",
+  "ui.display_menu": "👁 Prikaz ▾",
+  "ui.snap_menu": "Prianjanje",
   "view.hide_doors": "👁 Sakrij vrata",
   "view.hide_doors_empty_tip": "Još nema označenih fronti. Odaberite vrata i označite «🚪 Vrata / fronta» u Svojstvima desno",
   "view.hide_doors_tip": "Privremeno skriva sve dijelove označene kao «🚪 Vrata / fronta» (radi i za kutne kuhinje)",

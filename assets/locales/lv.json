@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Pārslēgt rīkjoslu 1 vai 2 kolonnās",
+  "ui.display_menu": "👁 Skats ▾",
+  "ui.snap_menu": "Piesaiste",
   "view.hide_doors": "👁 Paslēpt durvis",
   "view.hide_doors_empty_tip": "Vēl nav atzīmēta neviena fasāde. Izvēlieties durvis un labajā pusē atzīmējiet «🚪 Durvis / fasāde»",
   "view.hide_doors_tip": "Īslaicīgi paslēpj visas detaļas ar atzīmi «🚪 Durvis / fasāde» (darbojas arī stūra virtuvēs)",

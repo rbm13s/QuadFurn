@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Växla verktygsfält mellan 1 och 2 kolumner",
+  "ui.display_menu": "👁 Visning ▾",
+  "ui.snap_menu": "Fäst",
   "view.hide_doors": "👁 Dölj luckor",
   "view.hide_doors_empty_tip": "Inga fronter markerade ännu. Välj en lucka och kryssa i '🚪 Lucka / front' till höger",
   "view.hide_doors_tip": "Döljer tillfälligt alla delar markerade som '🚪 Lucka / front' (fungerar även i hörnkök)",

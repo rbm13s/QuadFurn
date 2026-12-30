@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "切換單欄或雙欄工具列",
+  "ui.display_menu": "👁 顯示 ▾",
+  "ui.snap_menu": "吸附",
   "view.hide_doors": "👁 隱藏門片",
   "view.hide_doors_empty_tip": "尚未標記門片。請選取門片並在右側屬性中勾選「🚪 門片 / 面板」",
   "view.hide_doors_tip": "暫時隱藏所有標記為「🚪 門片 / 面板」的板件（適用於轉角廚具）",

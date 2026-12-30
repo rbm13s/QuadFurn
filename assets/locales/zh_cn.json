@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "切换单列或双列工具栏",
+  "ui.display_menu": "👁 显示 ▾",
+  "ui.snap_menu": "吸附",
   "view.hide_doors": "👁 隐藏门板",
   "view.hide_doors_empty_tip": "尚未标记门板。请选中门板并在右侧属性中勾选「🚪 门板 / 面板」",
   "view.hide_doors_tip": "临时隐藏所有标记为「🚪 门板 / 面板」的板件（适用于转角橱柜）",

@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Alternar barra de herramientas de 1 o 2 columnas",
+  "ui.display_menu": "👁 Vista ▾",
+  "ui.snap_menu": "Ajuste",
   "view.hide_doors": "👁 Ocultar puertas",
   "view.hide_doors_empty_tip": "Aún no hay frentes marcados. Seleccione una puerta y marque «🚪 Puerta / frente» en las propiedades a la derecha",
   "view.hide_doors_tip": "Oculta temporalmente las piezas marcadas como «🚪 Puerta / frente» (funciona en cocinas en L)",

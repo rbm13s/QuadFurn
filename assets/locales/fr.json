@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Basculer la barre d'outils sur 1 ou 2 colonnes",
+  "ui.display_menu": "👁 Affichage ▾",
+  "ui.snap_menu": "Aimant",
   "view.hide_doors": "👁 Masquer portes",
   "view.hide_doors_empty_tip": "Aucune façade marquée. Sélectionnez une porte et cochez « 🚪 Porte / façade » dans les propriétés à droite",
   "view.hide_doors_tip": "Masque temporairement toutes les pièces marquées « 🚪 Porte / façade » (compatible cuisines en L)",

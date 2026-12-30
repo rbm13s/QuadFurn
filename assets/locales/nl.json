@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Werkbalk tussen 1 of 2 kolommen schakelen",
+  "ui.display_menu": "👁 Weergave ▾",
+  "ui.snap_menu": "Uitlijnen",
   "view.hide_doors": "👁 Verberg deuren",
   "view.hide_doors_empty_tip": "Nog geen fronten gemarkeerd. Selecteer een deur en vink rechts '🚪 Deur / front' aan",
   "view.hide_doors_tip": "Verbergt tijdelijk alle onderdelen gemarkeerd als '🚪 Deur / front' (werkt ook bij hoekkeukens)",

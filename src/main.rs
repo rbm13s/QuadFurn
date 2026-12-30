@@ -2856,18 +2856,22 @@ impl eframe::App for QuadFurnApp {
         let d = lang.dict();
 
         // =========================================================================
-        // ROW 2: Workspace Mode Tabs Bar (Designer, Specification, Cutting, Materials)
+        // ROW 2: Unified Workspace Modes + Product Tabs + Compact Save / Undo Bar
         // =========================================================================
         if has_open_docs {
             egui::Panel::top("mode_tabs_bar")
-                .frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8, 3)))
+                .frame(
+                    egui::Frame::side_top_panel(&ctx.global_style())
+                        .inner_margin(egui::Margin::symmetric(8, 3)),
+                )
                 .show(ui, |ui| {
                     ui.spacing_mut().interact_size.y = 22.0;
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().interact_size.y = 22.0;
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
 
+                        // 1. Primary 4 Workspace Modes
                         ui.selectable_value(
                             &mut self.active_tab,
                             AppTab::Designer4View,
@@ -2891,79 +2895,13 @@ impl eframe::App for QuadFurnApp {
 
                         ui.separator();
 
-                        // Quick file/undo shortcuts right in the mode bar
-                        if ui.button(d.open_in_new_tab).clicked() {
-                            self.open_project_interactive(ctx);
-                        }
-
-                        if ui
-                            .add_enabled(
-                                has_open_docs,
-                                egui::Button::new(d.save_current_product),
-                            )
-                            .on_hover_text(d.save_hover_label())
-                            .clicked()
-                        {
-                            let saved_path =
-                                if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
-                                    doc.save_interactive(&mut self.status_msg, self.language)
-                                } else {
-                                    None
-                                };
-                            if let Some(path) = saved_path {
-                                self.record_recent_project(path);
-                            }
-                        }
-
-                        if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
-                            ui.checkbox(
-                                &mut doc.project.embed_textures,
-                                lang.t("📦 Embed textures"),
-                            )
-                            .on_hover_text(lang.t(
-                                "Embed textures directly into the project file (.qfurn) as Base64 when saving for seamless portability across PCs",
-                            ));
-                        }
-
-                        let has_undo = self
-                            .documents
-                            .get(self.active_doc_idx)
-                            .map(|doc_item| !doc_item.undo_stack.is_empty())
-                            .unwrap_or(false);
-                        if ui
-                            .add_enabled(has_undo, egui::Button::new(d.undo_btn_label()))
-                            .clicked()
-                        {
-                            if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
-                                if let Some(prev) = doc.undo_stack.pop() {
-                                    doc.project = prev;
-                                }
-                            }
-                        }
-                    });
-                });
-        }
-
-        // =========================================================================
-        // ROW 3: Furniture Product Document Tabs Bar
-        // =========================================================================
-        if has_open_docs {
-            egui::Panel::top("furniture_objects_tab_bar")
-                .frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(8, 3)))
-                .show(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = 22.0;
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().interact_size.y = 22.0;
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new(d.products_bar_label).strong());
-
+                        // 2. Open Product Tabs
                         let mut switch_to: Option<usize> = None;
+                        let is_dark = ui.visuals().dark_mode;
 
                         for idx in 0..self.documents.len() {
                             let is_active = idx == self.active_doc_idx;
                             let is_dirty = self.documents[idx].is_dirty();
-                            let is_dark = ui.visuals().dark_mode;
                             let dirty_mark = if is_dirty { " *" } else { "" };
                             let tab_title = format!(
                                 "🗄 {}{} ({})",
@@ -3005,7 +2943,7 @@ impl eframe::App for QuadFurnApp {
                                             egui::TextEdit::singleline(
                                                 &mut self.documents[idx].project.name,
                                             )
-                                            .desired_width(145.0),
+                                            .desired_width(140.0),
                                         );
                                         if resp.lost_focus()
                                             || ui.input(|i| i.key_pressed(Key::Enter))
@@ -3044,41 +2982,89 @@ impl eframe::App for QuadFurnApp {
                                 });
                         }
 
-                    if let Some(target_idx) = switch_to {
-                        if target_idx != self.active_doc_idx {
-                            // When switching tabs, disable Noclip mouse capture in old tab
-                            self.documents[self.active_doc_idx]
-                                .viewport_ctrl
-                                .cam_3d
-                                .noclip_active = false;
-                            QuadViewportController::set_noclip_cursor_grab(
-                                ctx,
-                                false,
-                                egui::Pos2::ZERO,
-                            );
-                            self.active_doc_idx = target_idx;
+                        if let Some(target_idx) = switch_to {
+                            if target_idx != self.active_doc_idx {
+                                self.documents[self.active_doc_idx]
+                                    .viewport_ctrl
+                                    .cam_3d
+                                    .noclip_active = false;
+                                QuadViewportController::set_noclip_cursor_grab(
+                                    ctx,
+                                    false,
+                                    egui::Pos2::ZERO,
+                                );
+                                self.active_doc_idx = target_idx;
+                            }
                         }
-                    }
 
-                    ui.separator();
+                        // Compact "+ New / Open" dropdown button
+                        ui.menu_button("➕", |ui| {
+                            ui.set_min_width(200.0);
+                            if ui
+                                .button(d.empty_object_btn)
+                                .on_hover_text(d.empty_object_hover)
+                                .clicked()
+                            {
+                                self.create_empty_product_tab();
+                                ui.close();
+                            }
+                            if ui
+                                .button(d.cabinet_template_btn)
+                                .on_hover_text(d.cabinet_template_hover)
+                                .clicked()
+                            {
+                                self.create_template_product_tab();
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(d.open_in_new_tab).clicked() {
+                                self.open_project_interactive(ctx);
+                                ui.close();
+                            }
+                        });
 
-                    if ui
-                        .button(d.empty_object_btn)
-                        .on_hover_text(d.empty_object_hover)
-                        .clicked()
-                    {
-                        self.create_empty_product_tab();
-                    }
+                        // 3. Compact Save & Undo on the right
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let has_undo = self
+                                .documents
+                                .get(self.active_doc_idx)
+                                .map(|doc_item| !doc_item.undo_stack.is_empty())
+                                .unwrap_or(false);
+                            if ui
+                                .add_enabled(has_undo, egui::Button::new("↩"))
+                                .on_hover_text(d.undo_btn_label())
+                                .clicked()
+                            {
+                                if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
+                                    if let Some(prev) = doc.undo_stack.pop() {
+                                        doc.project = prev;
+                                    }
+                                }
+                            }
 
-                    if ui
-                        .button(d.cabinet_template_btn)
-                        .on_hover_text(d.cabinet_template_hover)
-                        .clicked()
-                    {
-                        self.create_template_product_tab();
-                    }
+                            if ui
+                                .add_enabled(has_open_docs, egui::Button::new("💾"))
+                                .on_hover_text(format!(
+                                    "{}\n{}",
+                                    d.save_current_product,
+                                    d.save_hover_label()
+                                ))
+                                .clicked()
+                            {
+                                let saved_path = if let Some(doc) =
+                                    self.documents.get_mut(self.active_doc_idx)
+                                {
+                                    doc.save_interactive(&mut self.status_msg, self.language)
+                                } else {
+                                    None
+                                };
+                                if let Some(path) = saved_path {
+                                    self.record_recent_project(path);
+                                }
+                            }
+                        });
+                    });
                 });
-            });
         }
 
         // Render Keyboard Shortcuts & About Modals
@@ -3715,13 +3701,14 @@ impl eframe::App for QuadFurnApp {
                     );
 
                     // RIGHT INSPECTOR DOCK: Collapsible sections, vertically resizable tree, Move Up/Down
+                    let mut open_wizard_from_inspector = false;
                     egui::Panel::right("right_block_inspector")
                         .default_size(335.0)
                         .size_range(275.0..=480.0)
                         .resizable(true)
                         .show(ui, |ui| {
                             let undo_ref = &mut doc.undo_stack;
-                            ui_right_inspector(
+                            open_wizard_from_inspector = ui_right_inspector(
                                 ui,
                                 &mut doc.project,
                                 &mut doc.selected_part,
@@ -3739,6 +3726,21 @@ impl eframe::App for QuadFurnApp {
                                 |proj| Self::push_undo(undo_ref, proj),
                             );
                         });
+                    if open_wizard_from_inspector {
+                        let sel_ids: Vec<PartId> = if !doc.viewport_ctrl.selected_parts.is_empty() {
+                            doc.viewport_ctrl.selected_parts.clone()
+                        } else if let Some(pid) = doc.selected_part {
+                            vec![pid]
+                        } else {
+                            Vec::new()
+                        };
+                        self.wizard_ui.open_for_project(
+                            &doc.project,
+                            &sel_ids,
+                            doc.active_material_id,
+                            lang,
+                        );
+                    }
 
                     // Central viewports: 4 views (Top XY, 3D Orbit/Z-Noclip, Front XZ, Side YZ)
                     // Viewport background stays dark across all themes

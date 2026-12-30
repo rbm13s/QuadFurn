@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Toggle single-column or two-column tool dock",
+  "ui.display_menu": "👁 Display ▾",
+  "ui.snap_menu": "Snap",
   "view.hide_doors": "👁 Hide doors",
   "view.hide_doors_empty_tip": "No parts are marked as facades yet. Select a door and tick '🚪 Door / facade' in Part Properties on the right",
   "view.hide_doors_tip": "Temporarily hides all parts marked as '🚪 Door / facade' (works at any angle, including L-shaped kitchens)",

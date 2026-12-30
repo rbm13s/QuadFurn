@@ -534,6 +534,8 @@
   "tools.shelf_short": "+XY",
   "tools.side_short": "+YZ",
   "tools.toggle_columns_tip": "Araç çubuğunu 1 veya 2 sütun olarak değiştir",
+  "ui.display_menu": "👁 Görünüm ▾",
+  "ui.snap_menu": "Yakalama",
   "view.hide_doors": "👁 Kapakları gizle",
   "view.hide_doors_empty_tip": "Henüz kapak işaretlenmedi. Bir kapağı seçip sağdaki özelliklerde '🚪 Kapak / ön yüz' kutusunu işaretleyin",
   "view.hide_doors_tip": "'🚪 Kapak / ön yüz' işaretli tüm parçaları geçici olarak gizler (L mutfaklarda da çalışır)",
