@@ -3254,6 +3254,307 @@ pub fn ui_specification_tab(
                         ui.end_row();
                     }
                 });
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // --- Section 2: Hardware & Fittings BOM ---
+            ui.horizontal(|ui| {
+                ui.heading(lang.t("hw.section_title"));
+                ui.separator();
+                if ui
+                    .button(lang.t("hw.auto_estimate_btn"))
+                    .on_hover_text(lang.t("hw.auto_estimate_tip"))
+                    .clicked()
+                {
+                    let n = crate::hardware::auto_estimate_hardware(project, lang);
+                    let n_str = n.to_string();
+                    *status_msg = lang.tf("hw.auto_estimated_status", &[&n_str]);
+                }
+
+                ui.menu_button(lang.t("hw.add_from_catalog"), |ui| {
+                    for preset in crate::hardware::HARDWARE_CATALOG_PRESETS {
+                        let cat_lbl = lang.t(preset.category.i18n_key());
+                        let item_name = lang.t(preset.name_key);
+                        if ui
+                            .button(format!("[{}] {}", cat_lbl, item_name))
+                            .clicked()
+                        {
+                            let id = project.alloc_id();
+                            project.hardware_items.push(crate::hardware::HardwareItem {
+                                id,
+                                name: item_name.to_string(),
+                                category: preset.category,
+                                quantity: preset.default_qty,
+                                unit: lang.t(preset.unit_key).to_string(),
+                                unit_price: 0.0,
+                                auto_generated: false,
+                            });
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button(lang.t("hw.add_custom")).clicked() {
+                        let id = project.alloc_id();
+                        project.hardware_items.push(crate::hardware::HardwareItem {
+                            id,
+                            name: lang.t("hw.custom_default_name").to_string(),
+                            category: crate::hardware::HardwareCategory::Accessories,
+                            quantity: 1,
+                            unit: lang.t("hw.unit_pcs").to_string(),
+                            unit_price: 0.0,
+                            auto_generated: false,
+                        });
+                        ui.close();
+                    }
+                });
+            });
+
+            ui.add_space(4.0);
+            if project.hardware_items.is_empty() {
+                ui.label(
+                    RichText::new(lang.t("hw.empty_hint"))
+                        .italics()
+                        .color(Color32::GRAY),
+                );
+            } else {
+                let mut delete_hw_idx: Option<usize> = None;
+                egui::Grid::new("hardware_bom_grid")
+                    .striped(true)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("№").strong());
+                        ui.label(RichText::new(lang.t("hw.col_category")).strong());
+                        ui.label(RichText::new(lang.t("hw.col_name")).strong());
+                        ui.label(RichText::new(lang.t("Qty")).strong());
+                        ui.label(RichText::new(lang.t("hw.col_unit")).strong());
+                        ui.label(RichText::new(lang.t("hw.col_unit_price")).strong());
+                        ui.label(RichText::new(lang.t("hw.col_total")).strong());
+                        ui.label("");
+                        ui.end_row();
+
+                        for (idx, item) in project.hardware_items.iter_mut().enumerate() {
+                            ui.label(format!("{}", idx + 1));
+                            egui::ComboBox::from_id_salt(format!("hw_cat_{}", item.id))
+                                .selected_text(lang.t(item.category.i18n_key()))
+                                .width(130.0)
+                                .show_ui(ui, |ui| {
+                                    for cat in crate::hardware::HardwareCategory::ALL {
+                                        ui.selectable_value(
+                                            &mut item.category,
+                                            cat,
+                                            lang.t(cat.i18n_key()),
+                                        );
+                                    }
+                                });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut item.name).desired_width(230.0),
+                            );
+                            let mut qty_i = item.quantity;
+                            if ui
+                                .add(egui::DragValue::new(&mut qty_i).range(0..=9999))
+                                .changed()
+                            {
+                                item.quantity = qty_i;
+                                item.auto_generated = false;
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut item.unit).desired_width(52.0),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut item.unit_price)
+                                    .speed(1.0)
+                                    .range(0.0..=1_000_000.0)
+                                    .fixed_decimals(2),
+                            );
+                            ui.label(RichText::new(format!("{:.2}", item.total_price())).strong());
+                            if ui.small_button("✖").clicked() {
+                                delete_hw_idx = Some(idx);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(idx) = delete_hw_idx {
+                    project.hardware_items.remove(idx);
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // --- Section 3: Extended Order Cost Estimate ---
+            let is_dark = ui.visuals().dark_mode;
+            let report = compute_cutting_layout(project);
+            let cost = crate::hardware::compute_order_cost(project, &report);
+
+            ui.heading(lang.t("hw.cost_section_title"));
+            ui.add_space(4.0);
+
+            ui.horizontal_top(|ui| {
+                // Left column: work & markup rates
+                egui::Frame::NONE
+                    .fill(if is_dark {
+                        Color32::from_rgb(26, 32, 42)
+                    } else {
+                        Color32::from_rgb(240, 244, 250)
+                    })
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(lang.t("hw.rates_heading")).strong());
+                        ui.add_space(4.0);
+                        egui::Grid::new("order_cost_rates_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(lang.t("hw.rate_cut_per_m"));
+                                ui.add(
+                                    egui::DragValue::new(&mut project.cutting_settings.cut_price_per_m)
+                                        .speed(1.0)
+                                        .range(0.0..=100_000.0)
+                                        .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.rate_edge_work_per_m"));
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut project.cost_settings.edge_banding_work_per_m,
+                                    )
+                                    .speed(1.0)
+                                    .range(0.0..=100_000.0)
+                                    .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.rate_drill_per_hole"));
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut project.cost_settings.drilling_price_per_hole,
+                                    )
+                                    .speed(1.0)
+                                    .range(0.0..=100_000.0)
+                                    .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.rate_extra_work"));
+                                ui.add(
+                                    egui::DragValue::new(&mut project.cost_settings.extra_work_cost)
+                                        .speed(10.0)
+                                        .range(0.0..=10_000_000.0)
+                                        .fixed_decimals(2),
+                                );
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.rate_markup_pct"));
+                                ui.add(
+                                    egui::DragValue::new(&mut project.cost_settings.markup_percent)
+                                        .speed(1.0)
+                                        .range(0.0..=500.0)
+                                        .suffix("%")
+                                        .fixed_decimals(1),
+                                );
+                                ui.end_row();
+                            });
+                    });
+
+                ui.add_space(12.0);
+
+                // Right column: itemized order cost summary
+                egui::Frame::NONE
+                    .fill(if is_dark {
+                        Color32::from_rgb(26, 32, 42)
+                    } else {
+                        Color32::from_rgb(240, 244, 250)
+                    })
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(lang.t("hw.summary_heading")).strong());
+                        ui.add_space(4.0);
+                        egui::Grid::new("order_cost_summary_grid")
+                            .num_columns(2)
+                            .spacing([24.0, 5.0])
+                            .show(ui, |ui| {
+                                ui.label(format!(
+                                    "{} ({})",
+                                    lang.t("hw.cost_sheets"),
+                                    report.total_sheets_count
+                                ));
+                                ui.label(format!("{:.2}", cost.sheets_cost));
+                                ui.end_row();
+
+                                ui.label(format!(
+                                    "{} ({:.1} m)",
+                                    lang.t("hw.cost_edge_mat"),
+                                    cost.total_edge_m
+                                ));
+                                ui.label(format!("{:.2}", cost.edge_material_cost));
+                                ui.end_row();
+
+                                ui.label(format!(
+                                    "{} ({:.1} m)",
+                                    lang.t("hw.cost_cutting_work"),
+                                    report.total_cut_length_m
+                                ));
+                                ui.label(format!("{:.2}", cost.cutting_work_cost));
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.cost_edge_work"));
+                                ui.label(format!("{:.2}", cost.edge_work_cost));
+                                ui.end_row();
+
+                                ui.label(format!(
+                                    "{} ({})",
+                                    lang.t("hw.cost_drilling"),
+                                    cost.drilling_holes_count
+                                ));
+                                ui.label(format!("{:.2}", cost.drilling_work_cost));
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.cost_hardware"));
+                                ui.label(format!("{:.2}", cost.hardware_cost));
+                                ui.end_row();
+
+                                ui.label(lang.t("hw.cost_extra"));
+                                ui.label(format!("{:.2}", cost.extra_work_cost));
+                                ui.end_row();
+
+                                if cost.markup_amount > 0.0 {
+                                    ui.label(format!(
+                                        "{} ({:.1}%)",
+                                        lang.t("hw.cost_markup"),
+                                        project.cost_settings.markup_percent
+                                    ));
+                                    ui.label(format!("{:.2}", cost.markup_amount));
+                                    ui.end_row();
+                                }
+
+                                let total_col = if is_dark {
+                                    Color32::from_rgb(100, 235, 145)
+                                } else {
+                                    Color32::from_rgb(20, 130, 60)
+                                };
+                                ui.label(
+                                    RichText::new(lang.t("hw.cost_grand_total"))
+                                        .size(14.5)
+                                        .strong()
+                                        .color(total_col),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.2}", cost.grand_total))
+                                        .size(14.5)
+                                        .strong()
+                                        .color(total_col),
+                                );
+                                ui.end_row();
+                            });
+                    });
+            });
+            ui.add_space(16.0);
         });
 }
 

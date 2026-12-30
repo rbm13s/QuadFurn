@@ -1043,6 +1043,8 @@ pub fn get_localized_cabinet_project(lang: AppLanguage) -> Project {
             show_textures_on_sheet: false,
         },
         next_id: 2011,
+        hardware_items: Vec::new(),
+        cost_settings: crate::hardware::OrderCostSettings::default(),
         embed_textures: false,
     }
 }

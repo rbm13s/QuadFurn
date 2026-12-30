@@ -79,6 +79,56 @@ pub fn generate_csv_string_i18n(project: &Project, lang: AppLanguage) -> String 
         ));
     }
 
+    if !project.hardware_items.is_empty() {
+        out.push_str("\r\n");
+        out.push_str(&format!(
+            "\"{}\"\r\n",
+            lang.t("hw.section_title").replace('"', "\"\"")
+        ));
+        out.push_str(&format!(
+            "№;{};{};{};{};{};{}\r\n",
+            lang.t("hw.col_category"),
+            lang.t("hw.col_name"),
+            lang.t("Qty"),
+            lang.t("hw.col_unit"),
+            lang.t("hw.col_unit_price"),
+            lang.t("hw.col_total")
+        ));
+        for (i, item) in project.hardware_items.iter().enumerate() {
+            out.push_str(&format!(
+                "{};\"{}\";\"{}\";{};\"{}\";{:.2};{:.2}\r\n",
+                i + 1,
+                lang.t(item.category.i18n_key()).replace('"', "\"\""),
+                item.name.replace('"', "\"\""),
+                item.quantity,
+                item.unit.replace('"', "\"\""),
+                item.unit_price,
+                item.total_price()
+            ));
+        }
+    }
+
+    let report = compute_cutting_layout(project);
+    let cost = crate::hardware::compute_order_cost(project, &report);
+    if cost.grand_total > 0.0 {
+        out.push_str("\r\n");
+        out.push_str(&format!(
+            "\"{}\"\r\n",
+            lang.t("hw.cost_section_title").replace('"', "\"\"")
+        ));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_sheets"), cost.sheets_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_edge_mat"), cost.edge_material_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_cutting_work"), cost.cutting_work_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_edge_work"), cost.edge_work_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_drilling"), cost.drilling_work_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_hardware"), cost.hardware_cost));
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_extra"), cost.extra_work_cost));
+        if cost.markup_amount > 0.0 {
+            out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_markup"), cost.markup_amount));
+        }
+        out.push_str(&format!("\"{}\";{:.2}\r\n", lang.t("hw.cost_grand_total"), cost.grand_total));
+    }
+
     out
 }
 
@@ -1861,6 +1911,246 @@ fn render_materials_and_edges_page(
     s
 }
 
+/// Renders a dedicated PDF page with the Hardware BOM table and Extended Order Cost Breakdown.
+fn render_hardware_and_cost_page(
+    project: &Project,
+    report: &CuttingReport,
+    cost: &crate::hardware::OrderCostBreakdown,
+    lang: AppLanguage,
+    font_reg: &mut PdfTrueTypeFont,
+    font_bold: &mut PdfTrueTypeFont,
+) -> String {
+    let page_w: f32 = 841.89;
+    let page_h: f32 = 595.28;
+    let margin_x: f32 = 24.0;
+    let table_w = page_w - margin_x * 2.0;
+
+    let mut s = String::with_capacity(8192);
+    let mut cur_y = page_h - 32.0;
+
+    // Header
+    let title = format!("{} — {}", project.name, lang.t("hw.section_title"));
+    let title_hex = font_bold.encode_hex_gids(&title);
+    s.push_str(&format!(
+        "BT /F2 13.0 Tf 0.10 0.14 0.22 rg {:.2} {:.2} Td {} Tj ET\n",
+        margin_x, cur_y, title_hex
+    ));
+    cur_y -= 20.0;
+
+    // 1. Hardware table (if any)
+    if !project.hardware_items.is_empty() {
+        let cols: [(&str, f32); 7] = [
+            ("№", 32.0),
+            (lang.t("hw.col_category"), 130.0),
+            (lang.t("hw.col_name"), 305.0),
+            (lang.t("Qty"), 60.0),
+            (lang.t("hw.col_unit"), 65.0),
+            (lang.t("hw.col_unit_price"), 100.0),
+            (lang.t("hw.col_total"), table_w - 692.0),
+        ];
+
+        let top_y = cur_y;
+        let hdr_h = 20.0;
+        let row_h = 18.0;
+
+        s.push_str(&format!(
+            "0.16 0.22 0.30 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+            margin_x,
+            top_y - hdr_h,
+            table_w,
+            hdr_h
+        ));
+        let mut cx = margin_x;
+        for (hdr, cw) in &cols {
+            let fit = font_bold.fit_text_to_width(hdr, 8.5, *cw - 6.0);
+            let hex = font_bold.encode_hex_gids(&fit);
+            s.push_str(&format!(
+                "BT /F2 8.5 Tf 1 1 1 rg {:.2} {:.2} Td {} Tj ET\n",
+                cx + 4.0,
+                top_y - hdr_h + 6.0,
+                hex
+            ));
+            cx += *cw;
+        }
+        cur_y -= hdr_h;
+
+        let max_rows = ((cur_y - 210.0) / row_h).max(1.0) as usize;
+        for (idx, item) in project.hardware_items.iter().take(max_rows).enumerate() {
+            let rbot = cur_y - row_h;
+            if idx % 2 == 1 {
+                s.push_str(&format!(
+                    "0.95 0.96 0.98 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+                    margin_x, rbot, table_w, row_h
+                ));
+            }
+            let cells = [
+                format!("{}", idx + 1),
+                lang.t(item.category.i18n_key()).to_string(),
+                item.name.clone(),
+                format!("{}", item.quantity),
+                item.unit.clone(),
+                format!("{:.2}", item.unit_price),
+                format!("{:.2}", item.total_price()),
+            ];
+            let mut col_x = margin_x;
+            for (ci, txt) in cells.iter().enumerate() {
+                let cw = cols[ci].1;
+                let is_b = ci == 2 || ci == 6;
+                let hex = if is_b {
+                    let fit = font_bold.fit_text_to_width(txt, 8.5, cw - 6.0);
+                    font_bold.encode_hex_gids(&fit)
+                } else {
+                    let fit = font_reg.fit_text_to_width(txt, 8.5, cw - 6.0);
+                    font_reg.encode_hex_gids(&fit)
+                };
+                let ftag = if is_b { "/F2" } else { "/F1" };
+                s.push_str(&format!(
+                    "BT {} 8.5 Tf 0.12 0.15 0.20 rg {:.2} {:.2} Td {} Tj ET\n",
+                    ftag,
+                    col_x + 4.0,
+                    rbot + 5.0,
+                    hex
+                ));
+                col_x += cw;
+            }
+            s.push_str(&format!(
+                "0.78 0.81 0.85 RG 0.45 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                margin_x,
+                rbot,
+                margin_x + table_w,
+                rbot
+            ));
+            cur_y = rbot;
+        }
+        s.push_str(&format!(
+            "0.25 0.30 0.38 RG 0.8 w {:.2} {:.2} {:.2} {:.2} re S\n",
+            margin_x,
+            cur_y,
+            table_w,
+            top_y - cur_y
+        ));
+        cur_y -= 24.0;
+    }
+
+    // 2. Extended Order Cost Summary
+    let cost_hdr = font_bold.encode_hex_gids(lang.t("hw.cost_section_title"));
+    s.push_str(&format!(
+        "BT /F2 11.5 Tf 0.10 0.14 0.22 rg {:.2} {:.2} Td {} Tj ET\n",
+        margin_x, cur_y, cost_hdr
+    ));
+    cur_y -= 16.0;
+
+    let mut summary_lines: Vec<(String, String, bool)> = vec![
+        (
+            format!("{} ({})", lang.t("hw.cost_sheets"), report.total_sheets_count),
+            format!("{:.2}", cost.sheets_cost),
+            false,
+        ),
+        (
+            format!("{} ({:.1} m)", lang.t("hw.cost_edge_mat"), cost.total_edge_m),
+            format!("{:.2}", cost.edge_material_cost),
+            false,
+        ),
+        (
+            format!("{} ({:.1} m)", lang.t("hw.cost_cutting_work"), report.total_cut_length_m),
+            format!("{:.2}", cost.cutting_work_cost),
+            false,
+        ),
+        (
+            lang.t("hw.cost_edge_work").to_string(),
+            format!("{:.2}", cost.edge_work_cost),
+            false,
+        ),
+        (
+            format!("{} ({})", lang.t("hw.cost_drilling"), cost.drilling_holes_count),
+            format!("{:.2}", cost.drilling_work_cost),
+            false,
+        ),
+        (
+            lang.t("hw.cost_hardware").to_string(),
+            format!("{:.2}", cost.hardware_cost),
+            false,
+        ),
+        (
+            lang.t("hw.cost_extra").to_string(),
+            format!("{:.2}", cost.extra_work_cost),
+            false,
+        ),
+    ];
+    if cost.markup_amount > 0.0 {
+        summary_lines.push((
+            format!(
+                "{} ({:.1}%)",
+                lang.t("hw.cost_markup"),
+                project.cost_settings.markup_percent
+            ),
+            format!("{:.2}", cost.markup_amount),
+            false,
+        ));
+    }
+    summary_lines.push((
+        lang.t("hw.cost_grand_total").to_string(),
+        format!("{:.2}", cost.grand_total),
+        true,
+    ));
+
+    let box_w = 380.0_f32;
+    let row_h = 18.0_f32;
+    let box_top = cur_y;
+    for (idx, (label, val, is_total)) in summary_lines.iter().enumerate() {
+        let rbot = cur_y - row_h;
+        if *is_total {
+            s.push_str(&format!(
+                "0.90 0.96 0.92 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+                margin_x, rbot, box_w, row_h
+            ));
+        } else if idx % 2 == 1 {
+            s.push_str(&format!(
+                "0.96 0.97 0.99 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+                margin_x, rbot, box_w, row_h
+            ));
+        }
+        let l_hex = if *is_total {
+            font_bold.encode_hex_gids(label)
+        } else {
+            font_reg.encode_hex_gids(label)
+        };
+        let v_hex = if *is_total {
+            font_bold.encode_hex_gids(val)
+        } else {
+            font_reg.encode_hex_gids(val)
+        };
+        let ftag = if *is_total { "/F2" } else { "/F1" };
+        let fsize = if *is_total { 9.5 } else { 8.5 };
+        s.push_str(&format!(
+            "BT {} {:.1} Tf 0.10 0.14 0.20 rg {:.2} {:.2} Td {} Tj ET\n",
+            ftag,
+            fsize,
+            margin_x + 8.0,
+            rbot + 5.0,
+            l_hex
+        ));
+        s.push_str(&format!(
+            "BT {} {:.1} Tf 0.10 0.14 0.20 rg {:.2} {:.2} Td {} Tj ET\n",
+            ftag,
+            fsize,
+            margin_x + box_w - 85.0,
+            rbot + 5.0,
+            v_hex
+        ));
+        cur_y = rbot;
+    }
+    s.push_str(&format!(
+        "0.25 0.30 0.38 RG 0.8 w {:.2} {:.2} {:.2} {:.2} re S\n",
+        margin_x,
+        cur_y,
+        box_w,
+        box_top - cur_y
+    ));
+
+    s
+}
+
 /// Generates binary content of multi-page PDF product passport (A4 Landscape)
 /// in the selected language `lang`:
 /// - Page(s) 1: Parts specification table
@@ -1915,6 +2205,20 @@ pub fn generate_spec_pdf_bytes(project: &Project, lang: AppLanguage) -> Result<V
         &mut font_bold,
     );
     page_strings.push(materials_page);
+
+    // 5. Optional page: Hardware BOM & Extended Order Cost Breakdown
+    let order_cost = crate::hardware::compute_order_cost(project, &report);
+    if !project.hardware_items.is_empty() || order_cost.grand_total > 0.0 {
+        let hw_page = render_hardware_and_cost_page(
+            project,
+            &report,
+            &order_cost,
+            lang,
+            &mut font_reg,
+            &mut font_bold,
+        );
+        page_strings.push(hw_page);
+    }
 
     let total_pages = page_strings.len();
     let mut page_streams: Vec<Vec<u8>> = Vec::with_capacity(total_pages);

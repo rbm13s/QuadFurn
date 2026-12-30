@@ -5,6 +5,7 @@ mod batch_screenshot;
 mod cutter;
 mod export;
 pub mod glossary;
+pub mod hardware;
 mod human_figure;
 mod i18n;
 #[cfg(not(target_arch = "wasm32"))]

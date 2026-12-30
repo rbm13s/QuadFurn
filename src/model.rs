@@ -559,6 +559,12 @@ pub struct Project {
     pub groups: Vec<PartGroup>,
     pub parts: Vec<PartBlock>,
     pub cutting_settings: CuttingSettings,
+    /// Hardware / fittings bill of materials for this product.
+    #[serde(default)]
+    pub hardware_items: Vec<crate::hardware::HardwareItem>,
+    /// Extended manufacturing work rates & order markup settings.
+    #[serde(default)]
+    pub cost_settings: crate::hardware::OrderCostSettings,
     /// Flag: whether to embed textures as Base64 inside .qfurn file when saving (Option B).
     #[serde(default)]
     pub embed_textures: bool,
@@ -975,6 +981,8 @@ impl Project {
             groups: vec![grp_carcass, grp_fronts],
             parts,
             cutting_settings: CuttingSettings::default(),
+            hardware_items: Vec::new(),
+            cost_settings: crate::hardware::OrderCostSettings::default(),
             embed_textures: false,
             next_id: 2000,
         }
