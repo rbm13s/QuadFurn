@@ -1160,35 +1160,39 @@ pub fn ui_top_transform_toolbar(
                 ui.label(RichText::new(lang.t("Position (mm):")).strong());
                 let mut pos = project.parts[idx].position_mm;
                 let mut pos_changed = false;
+                let mut pos_started = false;
 
                 ui.label("X:");
-                pos_changed |= ui
-                    .add(
-                        math_drag_value(&mut pos.x)
-                            .speed(1.0)
-                            .range(-10000.0..=10000.0)
-                            .suffix(mm_suffix),
-                    )
-                    .changed();
+                let rx = ui.add(
+                    math_drag_value(&mut pos.x)
+                        .speed(1.0)
+                        .range(-10000.0..=10000.0)
+                        .suffix(mm_suffix),
+                );
+                pos_started |= rx.drag_started() || (rx.changed() && !rx.dragged());
+                pos_changed |= rx.changed();
                 ui.label("Y:");
-                pos_changed |= ui
-                    .add(
-                        math_drag_value(&mut pos.y)
-                            .speed(1.0)
-                            .range(-10000.0..=10000.0)
-                            .suffix(mm_suffix),
-                    )
-                    .changed();
+                let ry = ui.add(
+                    math_drag_value(&mut pos.y)
+                        .speed(1.0)
+                        .range(-10000.0..=10000.0)
+                        .suffix(mm_suffix),
+                );
+                pos_started |= ry.drag_started() || (ry.changed() && !ry.dragged());
+                pos_changed |= ry.changed();
                 ui.label("Z:");
-                pos_changed |= ui
-                    .add(
-                        math_drag_value(&mut pos.z)
-                            .speed(1.0)
-                            .range(-10000.0..=10000.0)
-                            .suffix(mm_suffix),
-                    )
-                    .changed();
+                let rz = ui.add(
+                    math_drag_value(&mut pos.z)
+                        .speed(1.0)
+                        .range(-10000.0..=10000.0)
+                        .suffix(mm_suffix),
+                );
+                pos_started |= rz.drag_started() || (rz.changed() && !rz.dragged());
+                pos_changed |= rz.changed();
 
+                if pos_started {
+                    on_before_mutate(project);
+                }
                 if pos_changed {
                     project.parts[idx].position_mm = pos;
                 }
@@ -1200,27 +1204,31 @@ pub fn ui_top_transform_toolbar(
                 let mut len = project.parts[idx].length_mm;
                 let mut wid = project.parts[idx].width_mm;
                 let mut size_changed = false;
+                let mut size_started = false;
 
                 ui.label(lang.t("Length (L):"));
-                size_changed |= ui
-                    .add(
-                        math_drag_value(&mut len)
-                            .speed(1.0)
-                            .range(10.0..=5000.0)
-                            .suffix(mm_suffix),
-                    )
-                    .changed();
+                let rl = ui.add(
+                    math_drag_value(&mut len)
+                        .speed(1.0)
+                        .range(10.0..=5000.0)
+                        .suffix(mm_suffix),
+                );
+                size_started |= rl.drag_started() || (rl.changed() && !rl.dragged());
+                size_changed |= rl.changed();
 
                 ui.label(lang.t("Width (W):"));
-                size_changed |= ui
-                    .add(
-                        math_drag_value(&mut wid)
-                            .speed(1.0)
-                            .range(10.0..=5000.0)
-                            .suffix(mm_suffix),
-                    )
-                    .changed();
+                let rw = ui.add(
+                    math_drag_value(&mut wid)
+                        .speed(1.0)
+                        .range(10.0..=5000.0)
+                        .suffix(mm_suffix),
+                );
+                size_started |= rw.drag_started() || (rw.changed() && !rw.dragged());
+                size_changed |= rw.changed();
 
+                if size_started {
+                    on_before_mutate(project);
+                }
                 if size_changed {
                     project.parts[idx].length_mm = len;
                     project.parts[idx].width_mm = wid;
@@ -1229,16 +1237,18 @@ pub fn ui_top_transform_toolbar(
                 // Thickness field (edits material thickness of part or shows 18 mm)
                 let mut cur_thick = thick;
                 ui.label(lang.t("Thick (T):"));
-                if ui
+                let rt = ui
                     .add(
                         math_drag_value(&mut cur_thick)
                             .speed(0.5)
                             .range(1.0..=100.0)
                             .suffix(mm_suffix),
                     )
-                    .on_hover_text(lang.t("Sheet material thickness of the part (mm)"))
-                    .changed()
-                {
+                    .on_hover_text(lang.t("Sheet material thickness of the part (mm)"));
+                if rt.drag_started() || (rt.changed() && !rt.dragged()) {
+                    on_before_mutate(project);
+                }
+                if rt.changed() {
                     if let Some(m) = project.materials.iter_mut().find(|m| m.id == mat_id) {
                         m.thickness_mm = cur_thick;
                     }
@@ -1262,17 +1272,26 @@ pub fn ui_top_transform_toolbar(
 
                 // Rotation around Z axis
                 ui.label("∠Z:");
-                ui.add(
-                    math_drag_value(&mut project.parts[idx].yaw_deg)
-                        .speed(1.0)
-                        .range(-360.0..=360.0)
-                        .suffix("°"),
-                )
-                .on_hover_text(
-                    lang.t("Part rotation around the vertical Z axis (for corner units)"),
-                );
+                let mut yaw_val = project.parts[idx].yaw_deg;
+                let ryaw = ui
+                    .add(
+                        math_drag_value(&mut yaw_val)
+                            .speed(1.0)
+                            .range(-360.0..=360.0)
+                            .suffix("°"),
+                    )
+                    .on_hover_text(
+                        lang.t("Part rotation around the vertical Z axis (for corner units)"),
+                    );
+                if ryaw.drag_started() || (ryaw.changed() && !ryaw.dragged()) {
+                    on_before_mutate(project);
+                }
+                if ryaw.changed() {
+                    project.parts[idx].yaw_deg = yaw_val;
+                }
 
                 if ui.button("↺ 90°").clicked() {
+                    on_before_mutate(project);
                     project.parts[idx].yaw_deg = (project.parts[idx].yaw_deg + 90.0) % 360.0;
                 }
             }
@@ -1597,7 +1616,7 @@ pub fn ui_right_inspector(
                     );
                     let enter_pressed =
                         resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if enter_pressed || ui.button(lang.t("wizard.create_btn")).clicked() {
+                    if enter_pressed || ui.button(lang.t("📁 +Group")).clicked() {
                         on_before_mutate(project);
                         let gid = project.alloc_id();
                         let gname = if new_group_name_buf.trim().is_empty() {
@@ -3012,12 +3031,84 @@ pub fn resolve_and_load_material_texture(
     Err(lang.tf("fmt.tex_not_found_err", &[&m.name]))
 }
 
+/// Computes a lightweight fingerprint of all project inputs that affect 2D guillotine cutting.
+fn cutting_layout_fingerprint(p: &Project) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    p.cutting_settings.kerf_mm.to_bits().hash(&mut h);
+    p.cutting_settings.trim_left_mm.to_bits().hash(&mut h);
+    p.cutting_settings.trim_right_mm.to_bits().hash(&mut h);
+    p.cutting_settings.trim_top_mm.to_bits().hash(&mut h);
+    p.cutting_settings.trim_bottom_mm.to_bits().hash(&mut h);
+    p.cutting_settings.group_identical_parts.hash(&mut h);
+    std::mem::discriminant(&p.cutting_settings.algorithm).hash(&mut h);
+
+    for m in &p.materials {
+        m.id.hash(&mut h);
+        m.name.hash(&mut h);
+        m.thickness_mm.to_bits().hash(&mut h);
+        m.sheet_length_mm.to_bits().hash(&mut h);
+        m.sheet_width_mm.to_bits().hash(&mut h);
+    }
+    for e in &p.edge_bandings {
+        e.id.hash(&mut h);
+        e.name.hash(&mut h);
+        e.thickness_mm.to_bits().hash(&mut h);
+        e.color_rgb.hash(&mut h);
+    }
+    for g in &p.groups {
+        g.id.hash(&mut h);
+        g.visible.hash(&mut h);
+    }
+    for pt in &p.parts {
+        pt.id.hash(&mut h);
+        pt.name.hash(&mut h);
+        pt.group_id.hash(&mut h);
+        pt.material_id.hash(&mut h);
+        pt.length_mm.to_bits().hash(&mut h);
+        pt.width_mm.to_bits().hash(&mut h);
+        pt.grain_fixed.hash(&mut h);
+        pt.grain_along_width.hash(&mut h);
+        pt.edges.l1.hash(&mut h);
+        pt.edges.l2.hash(&mut h);
+        pt.edges.w1.hash(&mut h);
+        pt.edges.w2.hash(&mut h);
+        pt.visible.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Returns a cached `Arc<CuttingReport>` from egui temp memory, avoiding running the 2D
+/// guillotine optimizer 60 times/second when only hovering, scrolling, or editing prices.
+fn cached_cutting_report(
+    ui: &egui::Ui,
+    project: &Project,
+) -> std::sync::Arc<CuttingReport> {
+    let fp = cutting_layout_fingerprint(project);
+    let cache_id = ui.make_persistent_id("quadfurn_cached_cutting_report");
+    if let Some((cached_fp, cached_rep)) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(u64, std::sync::Arc<CuttingReport>)>(cache_id))
+    {
+        if cached_fp == fp {
+            return cached_rep;
+        }
+    }
+    let fresh = std::sync::Arc::new(compute_cutting_layout(project));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(cache_id, (fp, std::sync::Arc::clone(&fresh))));
+    fresh
+}
+
 /// "Specification and Export" tab
 pub fn ui_specification_tab(
     ui: &mut egui::Ui,
     project: &mut Project,
     status_msg: &mut String,
     lang: AppLanguage,
+    mut on_before_mutate: impl FnMut(&Project),
 ) {
     let mm_unit = lang.t("mm");
     ui.horizontal(|ui| {
@@ -3215,6 +3306,7 @@ pub fn ui_specification_tab(
                     .on_hover_text(lang.t("hw.auto_estimate_tip"))
                     .clicked()
                 {
+                    on_before_mutate(project);
                     let n = crate::hardware::auto_estimate_hardware(project, lang);
                     let n_str = n.to_string();
                     *status_msg = lang.tf("hw.auto_estimated_status", &[&n_str]);
@@ -3228,6 +3320,7 @@ pub fn ui_specification_tab(
                             .button(format!("[{}] {}", cat_lbl, item_name))
                             .clicked()
                         {
+                            on_before_mutate(project);
                             let id = project.alloc_id();
                             project.hardware_items.push(crate::hardware::HardwareItem {
                                 id,
@@ -3243,6 +3336,7 @@ pub fn ui_specification_tab(
                     }
                     ui.separator();
                     if ui.button(lang.t("hw.add_custom")).clicked() {
+                        on_before_mutate(project);
                         let id = project.alloc_id();
                         project.hardware_items.push(crate::hardware::HardwareItem {
                             id,
@@ -3323,6 +3417,7 @@ pub fn ui_specification_tab(
                         }
                     });
                 if let Some(idx) = delete_hw_idx {
+                    on_before_mutate(project);
                     project.hardware_items.remove(idx);
                 }
             }
@@ -3333,7 +3428,7 @@ pub fn ui_specification_tab(
 
             // --- Section 3: Extended Order Cost Estimate ---
             let is_dark = ui.visuals().dark_mode;
-            let report = compute_cutting_layout(project);
+            let report = cached_cutting_report(ui, project);
             let cost = crate::hardware::compute_order_cost(project, &report);
 
             ui.heading(lang.t("hw.cost_section_title"));
@@ -3515,7 +3610,7 @@ pub fn ui_cutting_layout_tab(
     status_msg: &mut String,
     lang: AppLanguage,
 ) {
-    let report: CuttingReport = compute_cutting_layout(project);
+    let report = cached_cutting_report(ui, project);
     let d = lang.dict();
 
     // 1. LEFT SIDEBAR: Cutting Sheets Navigator (grouped by material)
@@ -3956,7 +4051,7 @@ pub fn ui_cutting_layout_tab(
             );
             ui.label(cut_len_txt);
 
-            for (ename, meters, rgb) in &report.edge_banding_totals_m {
+            for (_eid, ename, meters, rgb) in &report.edge_banding_totals_m {
                 ui.separator();
                 let edge_tot_txt = format!("{}: {:.2} {}", ename, meters, d.unit_mp);
                 ui.colored_label(Color32::from_rgb(rgb[0], rgb[1], rgb[2]), edge_tot_txt);

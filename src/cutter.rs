@@ -1,5 +1,5 @@
 use crate::i18n::AppLanguage;
-use crate::model::{CuttingAlgorithm, EdgeBanding, MaterialId, PartEdges, PartId, Project};
+use crate::model::{CuttingAlgorithm, EdgeBanding, EdgeId, MaterialId, PartEdges, PartId, Project};
 
 /// Row in summary parts specification (accounting for optional grouping of identical parts).
 #[derive(Clone, Debug)]
@@ -246,8 +246,8 @@ pub struct CuttingReport {
     pub total_sheets_area_m2: f32,
     pub overall_utilization_percent: f32,
     pub total_cut_length_m: f32,
-    /// Total edge banding run per type: (Edge name, linear meters without waste).
-    pub edge_banding_totals_m: Vec<(String, f32, [u8; 3])>,
+    /// Total edge banding run per type: (EdgeId, display label with thickness, linear meters without waste, RGB).
+    pub edge_banding_totals_m: Vec<(EdgeId, String, f32, [u8; 3])>,
 }
 
 fn evaluate_placement_score(
@@ -322,8 +322,10 @@ pub fn compute_cutting_layout(project: &Project) -> CuttingReport {
             }
         }
         if total_mm > 0.0 {
+            let label = format!("{} {:.1} mm", edge_def.name, edge_def.thickness_mm);
             report.edge_banding_totals_m.push((
-                edge_def.name.clone(),
+                edge_def.id,
+                label,
                 total_mm / 1000.0,
                 edge_def.color_rgb,
             ));

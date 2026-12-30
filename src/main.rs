@@ -171,7 +171,7 @@ pub struct MissingTexturePrompt {
 /// Individual tab with a furniture product (allows working with multiple products and copying parts between them)
 pub struct FurnitureDocument {
     pub project: Project,
-    pub saved_json: String,
+    pub saved_fingerprint: u64,
     pub file_path: Option<std::path::PathBuf>,
     pub undo_stack: Vec<Project>,
     pub selected_part: Option<PartId>,
@@ -198,10 +198,10 @@ impl FurnitureDocument {
             viewport_ctrl.selected_parts = vec![fp];
         }
         viewport_ctrl.fit_all_to_window(&project);
-        let saved_json = serde_json::to_string(&project).unwrap_or_default();
+        let saved_fingerprint = Self::project_fingerprint(&project);
         Self {
             project,
-            saved_json,
+            saved_fingerprint,
             file_path: None,
             undo_stack: Vec::new(),
             selected_part: first_part,
@@ -270,14 +270,114 @@ impl FurnitureDocument {
         }
     }
 
+    /// Computes a fast, zero-allocation fingerprint of the project state (safe to run at 60 FPS
+    /// even when multi-megabyte Base64 textures are embedded).
+    pub fn project_fingerprint(p: &Project) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut h = DefaultHasher::new();
+        p.name.hash(&mut h);
+        p.embed_textures.hash(&mut h);
+        p.next_id.hash(&mut h);
+
+        p.materials.len().hash(&mut h);
+        for m in &p.materials {
+            m.id.hash(&mut h);
+            m.name.hash(&mut h);
+            m.thickness_mm.to_bits().hash(&mut h);
+            m.sheet_length_mm.to_bits().hash(&mut h);
+            m.sheet_width_mm.to_bits().hash(&mut h);
+            m.color_rgb.hash(&mut h);
+            m.price_per_sheet.to_bits().hash(&mut h);
+            m.default_grain_fixed.hash(&mut h);
+            m.texture_path.hash(&mut h);
+            m.texture_relative_path.hash(&mut h);
+            if let Some(ref b64) = m.texture_base64 {
+                b64.len().hash(&mut h);
+                let b = b64.as_bytes();
+                b[..b.len().min(32)].hash(&mut h);
+                b[b.len().saturating_sub(32)..].hash(&mut h);
+            }
+        }
+
+        p.edge_bandings.len().hash(&mut h);
+        for e in &p.edge_bandings {
+            e.id.hash(&mut h);
+            e.name.hash(&mut h);
+            e.thickness_mm.to_bits().hash(&mut h);
+            e.color_rgb.hash(&mut h);
+            e.price_per_m.to_bits().hash(&mut h);
+        }
+
+        p.groups.len().hash(&mut h);
+        for g in &p.groups {
+            g.id.hash(&mut h);
+            g.name.hash(&mut h);
+            g.visible.hash(&mut h);
+            g.locked.hash(&mut h);
+        }
+
+        p.parts.len().hash(&mut h);
+        for pt in &p.parts {
+            pt.id.hash(&mut h);
+            pt.name.hash(&mut h);
+            pt.group_id.hash(&mut h);
+            pt.material_id.hash(&mut h);
+            std::mem::discriminant(&pt.orientation).hash(&mut h);
+            pt.position_mm.x.to_bits().hash(&mut h);
+            pt.position_mm.y.to_bits().hash(&mut h);
+            pt.position_mm.z.to_bits().hash(&mut h);
+            pt.length_mm.to_bits().hash(&mut h);
+            pt.width_mm.to_bits().hash(&mut h);
+            pt.yaw_deg.to_bits().hash(&mut h);
+            pt.grain_fixed.hash(&mut h);
+            pt.grain_along_width.hash(&mut h);
+            pt.edges.l1.hash(&mut h);
+            pt.edges.l2.hash(&mut h);
+            pt.edges.w1.hash(&mut h);
+            pt.edges.w2.hash(&mut h);
+            pt.visible.hash(&mut h);
+            pt.locked.hash(&mut h);
+            pt.is_facade.hash(&mut h);
+            pt.drill_holes.len().hash(&mut h);
+        }
+
+        p.cutting_settings.kerf_mm.to_bits().hash(&mut h);
+        p.cutting_settings.trim_left_mm.to_bits().hash(&mut h);
+        p.cutting_settings.trim_right_mm.to_bits().hash(&mut h);
+        p.cutting_settings.trim_top_mm.to_bits().hash(&mut h);
+        p.cutting_settings.trim_bottom_mm.to_bits().hash(&mut h);
+        p.cutting_settings.cut_price_per_m.to_bits().hash(&mut h);
+        p.cutting_settings.group_identical_parts.hash(&mut h);
+        std::mem::discriminant(&p.cutting_settings.algorithm).hash(&mut h);
+
+        p.hardware_items.len().hash(&mut h);
+        for hw in &p.hardware_items {
+            hw.id.hash(&mut h);
+            hw.name.hash(&mut h);
+            hw.category.hash(&mut h);
+            hw.quantity.hash(&mut h);
+            hw.unit.hash(&mut h);
+            hw.unit_price.to_bits().hash(&mut h);
+        }
+
+        p.cost_settings.edge_banding_work_per_m.to_bits().hash(&mut h);
+        p.cost_settings.drilling_price_per_hole.to_bits().hash(&mut h);
+        p.cost_settings.extra_work_cost.to_bits().hash(&mut h);
+        p.cost_settings.markup_percent.to_bits().hash(&mut h);
+
+        h.finish()
+    }
+
     /// Checks if project has unsaved changes
     pub fn is_dirty(&self) -> bool {
-        serde_json::to_string(&self.project).ok().as_deref() != Some(self.saved_json.as_str())
+        Self::project_fingerprint(&self.project) != self.saved_fingerprint
     }
 
     /// Marks current project state as saved
     pub fn mark_saved(&mut self, path: Option<std::path::PathBuf>) {
-        self.saved_json = serde_json::to_string(&self.project).unwrap_or_default();
+        self.saved_fingerprint = Self::project_fingerprint(&self.project);
         if path.is_some() {
             self.file_path = path;
         }
@@ -433,6 +533,8 @@ pub struct QuadFurnApp {
     pub wizard_ui: wizard_ui::AssemblyWizardState,
     /// Minimalist mobile-friendly 3D Viewer mode (open, orbit/zoom/pan, close only)
     pub viewer_mode: bool,
+    /// Deferred 3D auto-fit flag so portrait/mobile screen aspect ratio is applied on first frame
+    pub viewer_needs_fit: bool,
     /// Optional error message shown on the empty 3D Viewer screen if a file failed to load
     pub viewer_error: Option<String>,
     /// Embedded local HTTP MCP server settings & runtime handle (desktop only)
@@ -487,6 +589,7 @@ impl Default for QuadFurnApp {
             show_about_modal: false,
             wizard_ui: wizard_ui::AssemblyWizardState::default(),
             viewer_mode: crate::web::detect_viewer_mode(),
+            viewer_needs_fit: false,
             viewer_error: None,
             mcp_enabled: settings.mcp_enabled,
             mcp_port: settings.mcp_port.max(1024),
@@ -572,7 +675,7 @@ impl QuadFurnApp {
                     new_doc.mark_saved(Some(path.to_path_buf()));
                     new_doc.load_project_textures(ctx, Some(path), self.language);
                     if self.viewer_mode {
-                        new_doc.viewport_ctrl.fit_all_to_window(&new_doc.project);
+                        self.viewer_needs_fit = true;
                         self.documents.clear();
                         self.viewer_error = None;
                     }
@@ -713,6 +816,11 @@ impl QuadFurnApp {
                 let (proj_name, human_visible) =
                     if let Some(doc) = self.documents.get_mut(self.active_doc_idx) {
                         doc.viewport_ctrl.lang = lang;
+                        doc.viewport_ctrl.last_pane_sizes[3] = rect.size();
+                        if self.viewer_needs_fit {
+                            doc.viewport_ctrl.fit_all_to_window(&doc.project);
+                            self.viewer_needs_fit = false;
+                        }
                         doc.viewport_ctrl.render_3d_viewer_only(
                             ui,
                             rect,
@@ -1951,7 +2059,7 @@ impl eframe::App for QuadFurnApp {
                             doc.mark_saved(None);
                             doc.load_project_textures(ctx, None, self.language);
                             if self.viewer_mode {
-                                doc.viewport_ctrl.fit_all_to_window(&doc.project);
+                                self.viewer_needs_fit = true;
                                 self.documents.clear();
                                 self.viewer_error = None;
                             }
@@ -2054,7 +2162,7 @@ impl eframe::App for QuadFurnApp {
                     doc.mark_saved(None);
                     doc.load_project_textures(ctx, None, self.language);
                     if self.viewer_mode {
-                        doc.viewport_ctrl.fit_all_to_window(&doc.project);
+                        self.viewer_needs_fit = true;
                         self.documents.clear();
                         self.viewer_error = None;
                     }
@@ -3764,7 +3872,14 @@ impl eframe::App for QuadFurnApp {
                 }
                 AppTab::Specification => {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        ui_specification_tab(ui, &mut doc.project, &mut self.status_msg, lang);
+                        let undo_ref = &mut doc.undo_stack;
+                        ui_specification_tab(
+                            ui,
+                            &mut doc.project,
+                            &mut self.status_msg,
+                            lang,
+                            |proj| Self::push_undo(undo_ref, proj),
+                        );
                     });
                 }
                 AppTab::CuttingLayout => {

@@ -277,7 +277,16 @@ fn handle_http_connection(
         return;
     }
 
-    // 5. MCP JSON-RPC POST endpoint
+    // 5. MCP JSON-RPC POST endpoint (return 405 on GET /mcp per Streamable HTTP spec)
+    if method == "GET" && path.starts_with("/mcp") {
+        let resp = "HTTP/1.1 405 Method Not Allowed\r\n\
+            Allow: POST, OPTIONS\r\n\
+            Access-Control-Allow-Origin: *\r\n\
+            Content-Length: 0\r\n\
+            Connection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
     if method != "POST" || !path.starts_with("/mcp") {
         write_http_json(
             &mut stream,
@@ -978,6 +987,9 @@ fn fetch_texture_bytes(args: &Value) -> Result<(Vec<u8>, String), String> {
     }
 
     if let Some(url) = args.get("texture_url").and_then(|v| v.as_str()) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("texture_url must use http:// or https:// scheme".to_string());
+        }
         let resp = ureq::get(url)
             .timeout(Duration::from_secs(15))
             .call()
@@ -1703,32 +1715,40 @@ pub fn execute_mcp_tool(host: &mut impl McpHost, name: &str, args: &Value) -> Mc
         }
 
         "compute_cutting_and_cost" => {
-            let Some(proj) = host.active_project_mut_with_undo() else {
-                return McpToolReply::err("No active project tab.");
-            };
-            if let Some(alg) = args.get("algorithm").and_then(|v| v.as_str()) {
-                proj.cutting_settings.algorithm = match alg {
-                    "LargeOffcut" => CuttingAlgorithm::LargeUsableOffcut,
-                    "MinRemnants" => CuttingAlgorithm::MinimizeRemnants,
-                    "MinCuts" => CuttingAlgorithm::MinimizeToolpath,
-                    _ => CuttingAlgorithm::StripCutting,
+            let has_mutations = args.get("algorithm").is_some()
+                || args.get("kerf_mm").is_some()
+                || args.get("trim_mm").is_some()
+                || args.get("cut_price_per_m").is_some();
+            if has_mutations {
+                let Some(proj) = host.active_project_mut_with_undo() else {
+                    return McpToolReply::err("No active project tab.");
                 };
-            }
-            if let Some(k) = args.get("kerf_mm").and_then(|v| v.as_f64()) {
-                proj.cutting_settings.kerf_mm = (k as f32).clamp(0.0, 20.0);
-            }
-            if let Some(t) = args.get("trim_mm").and_then(|v| v.as_f64()) {
-                let tv = (t as f32).clamp(0.0, 100.0);
-                proj.cutting_settings.trim_left_mm = tv;
-                proj.cutting_settings.trim_right_mm = tv;
-                proj.cutting_settings.trim_top_mm = tv;
-                proj.cutting_settings.trim_bottom_mm = tv;
-            }
-            if let Some(p) = args.get("cut_price_per_m").and_then(|v| v.as_f64()) {
-                proj.cutting_settings.cut_price_per_m = p.max(0.0);
+                if let Some(alg) = args.get("algorithm").and_then(|v| v.as_str()) {
+                    proj.cutting_settings.algorithm = match alg {
+                        "LargeOffcut" => CuttingAlgorithm::LargeUsableOffcut,
+                        "MinRemnants" => CuttingAlgorithm::MinimizeRemnants,
+                        "MinCuts" => CuttingAlgorithm::MinimizeToolpath,
+                        _ => CuttingAlgorithm::StripCutting,
+                    };
+                }
+                if let Some(k) = args.get("kerf_mm").and_then(|v| v.as_f64()) {
+                    proj.cutting_settings.kerf_mm = (k as f32).clamp(0.0, 20.0);
+                }
+                if let Some(t) = args.get("trim_mm").and_then(|v| v.as_f64()) {
+                    let tv = (t as f32).clamp(0.0, 100.0);
+                    proj.cutting_settings.trim_left_mm = tv;
+                    proj.cutting_settings.trim_right_mm = tv;
+                    proj.cutting_settings.trim_top_mm = tv;
+                    proj.cutting_settings.trim_bottom_mm = tv;
+                }
+                if let Some(p) = args.get("cut_price_per_m").and_then(|v| v.as_f64()) {
+                    proj.cutting_settings.cut_price_per_m = p.max(0.0);
+                }
             }
             let lang = host.active_language();
-            let proj_ref = host.active_project().unwrap();
+            let Some(proj_ref) = host.active_project() else {
+                return McpToolReply::err("No active project tab.");
+            };
             let spec = build_specification_i18n(proj_ref, lang);
             let layout = compute_cutting_layout(proj_ref);
 
@@ -1743,17 +1763,18 @@ pub fn execute_mcp_tool(host: &mut impl McpHost, name: &str, args: &Value) -> Mc
             }
             let mut edge_cost = 0.0_f64;
             let mut edge_summary = Vec::new();
-            for (ename, net_m_f32, _) in &layout.edge_banding_totals_m {
+            for (eid, ename, net_m_f32, _) in &layout.edge_banding_totals_m {
                 let net_m = *net_m_f32 as f64;
                 let with_waste = net_m * 1.15;
                 let price_per_m = proj_ref
                     .edge_bandings
                     .iter()
-                    .find(|e| &e.name == ename)
+                    .find(|e| e.id == *eid)
                     .map(|e| e.price_per_m)
                     .unwrap_or(0.0);
                 edge_cost += with_waste * price_per_m;
                 edge_summary.push(json!({
+                    "edge_id": eid,
                     "name": ename,
                     "net_m": (net_m * 100.0).round() / 100.0,
                     "with_15pct_waste_m": (with_waste * 100.0).round() / 100.0

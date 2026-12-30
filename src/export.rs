@@ -1911,33 +1911,40 @@ fn render_materials_and_edges_page(
     s
 }
 
-/// Renders a dedicated PDF page with the Hardware BOM table and Extended Order Cost Breakdown.
-fn render_hardware_and_cost_page(
+/// Renders one or more paginated PDF pages with the complete Hardware BOM table
+/// and Extended Order Cost Breakdown (never silently truncating long hardware lists).
+fn render_hardware_and_cost_pages(
     project: &Project,
     report: &CuttingReport,
     cost: &crate::hardware::OrderCostBreakdown,
     lang: AppLanguage,
     font_reg: &mut PdfTrueTypeFont,
     font_bold: &mut PdfTrueTypeFont,
-) -> String {
+    out_pages: &mut Vec<String>,
+) {
     let page_w: f32 = 841.89;
     let page_h: f32 = 595.28;
     let margin_x: f32 = 24.0;
     let table_w = page_w - margin_x * 2.0;
+    let min_bottom_y: f32 = 42.0;
 
     let mut s = String::with_capacity(8192);
     let mut cur_y = page_h - 32.0;
 
-    // Header
-    let title = format!("{} — {}", project.name, lang.t("hw.section_title"));
-    let title_hex = font_bold.encode_hex_gids(&title);
-    s.push_str(&format!(
-        "BT /F2 13.0 Tf 0.10 0.14 0.22 rg {:.2} {:.2} Td {} Tj ET\n",
-        margin_x, cur_y, title_hex
-    ));
-    cur_y -= 20.0;
+    let write_page_header =
+        |s: &mut String, cur_y: &mut f32, font_bold: &mut PdfTrueTypeFont| {
+            let title = format!("{} — {}", project.name, lang.t("hw.section_title"));
+            let title_hex = font_bold.encode_hex_gids(&title);
+            s.push_str(&format!(
+                "BT /F2 13.0 Tf 0.10 0.14 0.22 rg {:.2} {:.2} Td {} Tj ET\n",
+                margin_x, *cur_y, title_hex
+            ));
+            *cur_y -= 20.0;
+        };
 
-    // 1. Hardware table (if any)
+    write_page_header(&mut s, &mut cur_y, font_bold);
+
+    // 1. Hardware table with automatic multi-page pagination
     if !project.hardware_items.is_empty() {
         let cols: [(&str, f32); 7] = [
             ("№", 32.0),
@@ -1948,34 +1955,52 @@ fn render_hardware_and_cost_page(
             (lang.t("hw.col_unit_price"), 100.0),
             (lang.t("hw.col_total"), table_w - 692.0),
         ];
-
-        let top_y = cur_y;
         let hdr_h = 20.0;
         let row_h = 18.0;
 
-        s.push_str(&format!(
-            "0.16 0.22 0.30 rg {:.2} {:.2} {:.2} {:.2} re f\n",
-            margin_x,
-            top_y - hdr_h,
-            table_w,
-            hdr_h
-        ));
-        let mut cx = margin_x;
-        for (hdr, cw) in &cols {
-            let fit = font_bold.fit_text_to_width(hdr, 8.5, *cw - 6.0);
-            let hex = font_bold.encode_hex_gids(&fit);
-            s.push_str(&format!(
-                "BT /F2 8.5 Tf 1 1 1 rg {:.2} {:.2} Td {} Tj ET\n",
-                cx + 4.0,
-                top_y - hdr_h + 6.0,
-                hex
-            ));
-            cx += *cw;
-        }
-        cur_y -= hdr_h;
+        let draw_table_hdr =
+            |s: &mut String, cur_y: &mut f32, font_bold: &mut PdfTrueTypeFont| -> f32 {
+                let top_y = *cur_y;
+                s.push_str(&format!(
+                    "0.16 0.22 0.30 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+                    margin_x,
+                    top_y - hdr_h,
+                    table_w,
+                    hdr_h
+                ));
+                let mut cx = margin_x;
+                for (hdr, cw) in &cols {
+                    let fit = font_bold.fit_text_to_width(hdr, 8.5, *cw - 6.0);
+                    let hex = font_bold.encode_hex_gids(&fit);
+                    s.push_str(&format!(
+                        "BT /F2 8.5 Tf 1 1 1 rg {:.2} {:.2} Td {} Tj ET\n",
+                        cx + 4.0,
+                        top_y - hdr_h + 6.0,
+                        hex
+                    ));
+                    cx += *cw;
+                }
+                *cur_y -= hdr_h;
+                top_y
+            };
 
-        let max_rows = ((cur_y - 210.0) / row_h).max(1.0) as usize;
-        for (idx, item) in project.hardware_items.iter().take(max_rows).enumerate() {
+        let mut table_top_y = draw_table_hdr(&mut s, &mut cur_y, font_bold);
+        for (idx, item) in project.hardware_items.iter().enumerate() {
+            if cur_y - row_h < min_bottom_y {
+                // Close border on current page and start a new page
+                s.push_str(&format!(
+                    "0.25 0.30 0.38 RG 0.8 w {:.2} {:.2} {:.2} {:.2} re S\n",
+                    margin_x,
+                    cur_y,
+                    table_w,
+                    table_top_y - cur_y
+                ));
+                out_pages.push(std::mem::take(&mut s));
+                cur_y = page_h - 32.0;
+                write_page_header(&mut s, &mut cur_y, font_bold);
+                table_top_y = draw_table_hdr(&mut s, &mut cur_y, font_bold);
+            }
+
             let rbot = cur_y - row_h;
             if idx % 2 == 1 {
                 s.push_str(&format!(
@@ -2027,12 +2052,19 @@ fn render_hardware_and_cost_page(
             margin_x,
             cur_y,
             table_w,
-            top_y - cur_y
+            table_top_y - cur_y
         ));
         cur_y -= 24.0;
     }
 
-    // 2. Extended Order Cost Summary
+    // 2. Extended Order Cost Summary (starts a fresh page if not enough vertical room remains)
+    let est_cost_h = 200.0_f32;
+    if cur_y - est_cost_h < min_bottom_y {
+        out_pages.push(std::mem::take(&mut s));
+        cur_y = page_h - 32.0;
+        write_page_header(&mut s, &mut cur_y, font_bold);
+    }
+
     let cost_hdr = font_bold.encode_hex_gids(lang.t("hw.cost_section_title"));
     s.push_str(&format!(
         "BT /F2 11.5 Tf 0.10 0.14 0.22 rg {:.2} {:.2} Td {} Tj ET\n",
@@ -2148,7 +2180,7 @@ fn render_hardware_and_cost_page(
         box_top - cur_y
     ));
 
-    s
+    out_pages.push(s);
 }
 
 /// Generates binary content of multi-page PDF product passport (A4 Landscape)
@@ -2206,18 +2238,18 @@ pub fn generate_spec_pdf_bytes(project: &Project, lang: AppLanguage) -> Result<V
     );
     page_strings.push(materials_page);
 
-    // 5. Optional page: Hardware BOM & Extended Order Cost Breakdown
+    // 5. Optional paginated page(s): Hardware BOM & Extended Order Cost Breakdown
     let order_cost = crate::hardware::compute_order_cost(project, &report);
     if !project.hardware_items.is_empty() || order_cost.grand_total > 0.0 {
-        let hw_page = render_hardware_and_cost_page(
+        render_hardware_and_cost_pages(
             project,
             &report,
             &order_cost,
             lang,
             &mut font_reg,
             &mut font_bold,
+            &mut page_strings,
         );
-        page_strings.push(hw_page);
     }
 
     let total_pages = page_strings.len();

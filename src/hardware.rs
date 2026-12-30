@@ -184,17 +184,13 @@ pub fn compute_order_cost(project: &Project, report: &CuttingReport) -> OrderCos
         sheets_cost += (count as f64) * mat.price_per_sheet.max(0.0);
     }
 
-    // 2. Edge banding material cost & total meters
+    // 2. Edge banding material cost & total meters (matched strictly by EdgeId, not name)
     let mut edge_material_cost = 0.0_f64;
     let mut total_edge_m = 0.0_f64;
-    for (edge_label, meters, _) in &report.edge_banding_totals_m {
+    for (edge_id, _edge_label, meters, _) in &report.edge_banding_totals_m {
         let m = (*meters as f64).max(0.0);
         total_edge_m += m;
-        if let Some(eb) = project
-            .edge_bandings
-            .iter()
-            .find(|e| format!("{} ({:.1} mm)", e.name, e.thickness_mm) == *edge_label || e.name == *edge_label)
-        {
+        if let Some(eb) = project.edge_bandings.iter().find(|e| e.id == *edge_id) {
             edge_material_cost += m * eb.price_per_m.max(0.0);
         }
     }
@@ -527,6 +523,51 @@ mod tests {
         assert!(cost.drilling_work_cost > 0.0);
         assert!((cost.markup_amount - cost.subtotal * 0.20).abs() < 1e-2);
         assert!((cost.grand_total - cost.subtotal * 1.20).abs() < 1e-2);
+    }
+
+    #[test]
+    fn test_edge_banding_cost_distinguishes_same_name_edges_by_id() {
+        let mut proj = Project::new_empty("Edge Price Test");
+        // All 3 default edges share the same name ("PVC") with different thicknesses & IDs
+        assert!(proj.edge_bandings.len() >= 3);
+        proj.edge_bandings[0].price_per_m = 100.0; // 2.0 mm
+        proj.edge_bandings[1].price_per_m = 40.0;  // 0.8 mm
+        proj.edge_bandings[2].price_per_m = 10.0;  // 0.4 mm
+        let thin_edge_id = proj.edge_bandings[2].id;
+        let mat_id = proj.materials[0].id;
+
+        let pid = proj.alloc_id();
+        proj.parts.push(crate::model::PartBlock {
+            id: pid,
+            name: "Shelf".to_string(),
+            group_id: None,
+            material_id: mat_id,
+            orientation: PartOrientation::HorizontalXY,
+            position_mm: Vec3::ZERO,
+            length_mm: 1000.0,
+            width_mm: 500.0,
+            yaw_deg: 0.0,
+            grain_fixed: true,
+            grain_along_width: false,
+            edges: crate::model::PartEdges {
+                l1: Some(thin_edge_id), // 1.0 m of 0.4 mm edge @ 10.0/m = 10.0
+                l2: None,
+                w1: None,
+                w2: None,
+            },
+            visible: true,
+            locked: false,
+            is_facade: false,
+            drill_holes: Vec::new(),
+        });
+
+        let report = compute_cutting_layout(&proj);
+        let cost = compute_order_cost(&proj, &report);
+        assert!(
+            (cost.edge_material_cost - 10.0).abs() < 1e-2,
+            "Expected 10.0 for 0.4mm edge, got {} (must not match 2.0mm edge by name!)",
+            cost.edge_material_cost
+        );
     }
 
     #[test]

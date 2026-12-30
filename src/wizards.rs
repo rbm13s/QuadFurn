@@ -397,18 +397,22 @@ pub fn add_drawers_to_opening(
     let fgap = facade_gap_mm.clamp(1.0, 8.0);
 
     let open_w = (opening_max.x - opening_min.x).max(100.0);
-    let open_d = (opening_max.y - opening_min.y).max(150.0);
+    let open_d = (opening_max.y - opening_min.y).max(60.0);
     let open_h = (opening_max.z - opening_min.z).max(80.0);
 
-    // Drawer box dimensions
+    // Drawer box dimensions (clamped safely so boxes never protrude past back wall or collide vertically)
     let box_outer_w = (open_w - clear_side * 2.0).max(60.0);
     let box_inner_w = (box_outer_w - box_t * 2.0).max(20.0);
-    let box_d = (open_d - 30.0).max(100.0);
-    let box_y0 = opening_max.y - box_d - if overlay_facade { 2.0 } else { fac_t + 2.0 };
+    let front_clearance = if overlay_facade { 2.0 } else { fac_t + 2.0 };
+    let max_box_d = (open_d - front_clearance - 4.0).max(30.0);
+    let box_d = (open_d - front_clearance - 20.0).clamp(30.0, max_box_d);
+    let box_y0 = (opening_max.y - box_d - front_clearance).max(opening_min.y + 1.0);
     let box_x0 = opening_min.x + clear_side;
 
     let slot_h = open_h / (count as f32);
-    let box_h = (slot_h - 32.0).clamp(50.0, 220.0);
+    let bottom_gap = (slot_h * 0.12).clamp(4.0, 12.0);
+    let max_box_h = (slot_h - bottom_gap - bot_t - 6.0).max(20.0);
+    let box_h = (slot_h - 32.0).clamp(20.0, 220.0).min(max_box_h);
 
     // Facade dimensions
     let (fac_x0, fac_w, fac_y, fac_z_start, fac_total_h) = if overlay_facade {
@@ -434,7 +438,7 @@ pub fn add_drawers_to_opening(
     let mut created = Vec::with_capacity(count * 6);
     for i in 0..count {
         let n = i + 1;
-        let z_base = opening_min.z + slot_h * (i as f32) + 12.0;
+        let z_base = opening_min.z + slot_h * (i as f32) + bottom_gap;
 
         // 1. Drawer bottom (HDF)
         let id_bot = project.alloc_id();
@@ -1063,5 +1067,51 @@ mod tests {
         let png = render_project_preview_png(&proj, 640, 480, false).expect("PNG must render");
         assert!(png.len() > 200);
         assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn test_drawers_compact_and_shallow_opening_have_zero_collisions() {
+        let mut proj = Project::new_empty("Compact Drawers Test");
+        let mat_id = proj.materials[0].id;
+        let back_id = proj.materials.iter().find(|m| m.thickness_mm <= 4.0).map(|m| m.id);
+        let (gid, _, inner_min, inner_max) = build_carcass(
+            &mut proj,
+            &CarcassParams {
+                width_mm: 500.0,
+                height_mm: 400.0,
+                depth_mm: 120.0, // Shallow cabinet!
+                origin_mm: Vec3::ZERO,
+                plinth_height_mm: 0.0,
+                material_id: mat_id,
+                back_material_id: back_id,
+                front_edge_id: None,
+                group_name: "Shallow".to_string(),
+                include_back: true,
+            },
+        );
+        // 6 compact drawers inside ~364 mm tall, ~117 mm deep opening (inset facade)
+        let ids = add_drawers_to_opening(
+            &mut proj,
+            inner_min,
+            inner_max,
+            6,
+            12.7,
+            2.0,
+            mat_id,
+            back_id.unwrap_or(mat_id),
+            mat_id,
+            Some(gid),
+            None,
+            None,
+            false,
+            18.0,
+        );
+        assert_eq!(ids.len(), 36);
+        let report = analyze_project(&proj);
+        assert!(
+            report.collisions.is_empty(),
+            "Compact shallow drawers must have zero collisions: {:?}",
+            report.collisions
+        );
     }
 }
